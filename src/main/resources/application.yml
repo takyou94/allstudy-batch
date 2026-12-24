@@ -1,0 +1,33 @@
+spring:
+  application:
+    name: all-study-batch
+
+  # 내장 웹 서버 비활성화 (배치 작업 완료 후 프로세스 즉시 종료)
+  main:
+    web-application-type: none
+
+  # [임시] DB 연결 전 인메모리(Resourceless) 테스트용 설정
+  # 추후 PostgreSQL 연결 시 아래 exclude 블록을 삭제하고 하단 datasource/batch.jdbc 주석 해제
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration
+      - org.springframework.boot.batch.jdbc.autoconfigure.BatchJdbcAutoConfiguration
+
+  batch:
+    job:
+      name: ${BATCH_JOB_NAME:sampleWordJob}
+#      # --- 추후 DB 연결 시 해제 ---
+#      jdbc:
+#        initialize-schema: always
+
+  # --- 추후 DB 연결 시 해제 ---
+#      datasource:
+#        url: ${DB_URL}
+#        username: ${DB_USERNAME}
+#        password: ${DB_PASSWORD}
+#        driver-class-name: org.postgresql.Driver
+
+# --- 추후 JasyptConfig 추가 시 해제 ---
+# jasypt:
+#   encryptor:
+#     password: ${JASYPT_ENCRYPTOR_PASSWORD}
