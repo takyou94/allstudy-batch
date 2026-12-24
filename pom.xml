@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-parent</artifactId>
+    <version>4.2.0</version>
+  </parent>
+  <groupId>com.allstudy</groupId>
+  <artifactId>allstudy-batch</artifactId>
+  <version>0.0.1-SNAPSHOT</version>
+  <name>allstudy-batch</name>
+  <description>All-Study Batch Application</description>
+  <properties>
+    <java.version>21</java.version>
+  </properties>
+  <dependencies>
+    <!-- Spring Batch + JDBC 통합 스타터 (Spring Boot 4 전용)
+         배치 실행 엔진(Job/Step/Chunk)과 DB 기반 JobRepository(BATCH_* 메타 테이블),
+         HikariCP 및 순수 SQL 실행용 JdbcClient/JdbcTemplate을 함께 제공 -->
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-batch-jdbc</artifactId>
+    </dependency>
+
+    <!-- 내장 톰캣 없이 외부 무료 API(단어·예문·이미지 등)를 호출하기 위한 HTTP 클라이언트 스타터
+         RestClient.Builder 자동 설정과 JSON 직렬화/역직렬화(Jackson 3)를 포함 -->
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-restclient</artifactId>
+    </dependency>
+
+    <!-- PostgreSQL JDBC 드라이버
+         Java 애플리케이션이 PostgreSQL 데이터베이스와 통신할 수 있게 해주는 전용 연결 드라이버 -->
+    <dependency>
+      <groupId>org.postgresql</groupId>
+      <artifactId>postgresql</artifactId>
+      <scope>runtime</scope>
+    </dependency>
+
+    <!-- application.yml 내 DB 계정·비밀번호 및 외부 API 키 등 민감한 설정값을 AES-256으로 암호화/복호화할 때 사용 -->
+    <dependency>
+      <groupId>com.github.ulisesbocchio</groupId>
+      <artifactId>jasypt-spring-boot-starter</artifactId>
+      <version>6.0.0</version>
+    </dependency>
+
+    <!-- JUnit 기반 단위 테스트, @SpringBatchTest(JobOperatorTestUtils) 및 JDBC 테스트 실행을 위한 라이브러리
+         내부적으로 spring-boot-starter-test를 포함 -->
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-batch-jdbc-test</artifactId>
+      <scope>test</scope>
+    </dependency>
+
+    <!-- 외부 무료 API 호출 클라이언트 단위 테스트(@RestClientTest)용 라이브러리 -->
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-restclient-test</artifactId>
+      <scope>test</scope>
+    </dependency>
+
+    <dependency>
+      <groupId>org.projectlombok</groupId>
+      <artifactId>lombok</artifactId>
+      <optional>true</optional>
+    </dependency>
+  </dependencies>
+  <build>
+    <!-- 빌드 시 생성되는 jar 파일명: allstudy-batch.jar (Dockerfile COPY 대상과 일치) -->
+    <finalName>allstudy-batch</finalName>
+    <plugins>
+      <plugin>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-maven-plugin</artifactId>
+      </plugin>
+    </plugins>
+  </build>
+</project>
