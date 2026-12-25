@@ -19,6 +19,9 @@ pom.xml.tag
 # 3. Spring Boot / Spring Batch & 보안
 # ==========================================
 .env.batch
+env.*
+.env
+.env.*
 
 # 배치 실행 중 생성되는 로그 및 로컬 파일 DB (H2 등)
 logs/
@@ -32,3 +35,10 @@ logs/
 # ==========================================
 .DS_Store
 Thumbs.db
+
+
+# ==========================================
+# 5. test
+# ==========================================
+**/JasyptConfigTest.java
+**/*JasyptConfigTest.java

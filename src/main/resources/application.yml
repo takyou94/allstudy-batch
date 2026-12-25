@@ -6,31 +6,32 @@ spring:
   main:
     web-application-type: none
 
-  # [임시] DB 연결 전 인메모리(Resourceless) 테스트용 설정
-  # 추후 PostgreSQL 연결 시 아래 exclude 블록을 삭제하고 하단 datasource/batch.jdbc 주석 해제
-  autoconfigure:
-    exclude:
-      - org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration
-      - org.springframework.boot.batch.jdbc.autoconfigure.BatchJdbcAutoConfiguration
-
   batch:
     job:
-      name: ${BATCH_JOB_NAME:sampleWordJob}
-#      # --- 추후 DB 연결 시 해제 ---
-#      jdbc:
-#        initialize-schema: always
+      # 인자 미전달 시 특정 Job이 잘못 실행되지 않도록 기본값 NONE 유지
+      name: ${BATCH_JOB_NAME:NONE}
+    jdbc:
+      # allbatch 계정은 DML 전용(DDL 불가)이므로 자동 스키마 생성 비활성화
+      # BATCH_* 메타 테이블은 dbadmin이 all_batch DB의 allbatch 스키마에 사전 생성
+      initialize-schema: never
 
-  # --- 추후 DB 연결 시 해제 ---
-#      datasource:
-#        url: ${DB_URL}
-#        username: ${DB_USERNAME}
-#        password: ${DB_PASSWORD}
-#        driver-class-name: org.postgresql.Driver
+app:
+  datasource:
+    batch:
+      url: ${BATCH_DB_URL}
+      username: ${BATCH_DB_USERNAME}
+      password: ${BATCH_DB_PASSWORD}
+      driver-class-name: org.postgresql.Driver
+    study:
+      url: ${STUDY_DB_URL}
+      username: ${STUDY_DB_USERNAME}
+      password: ${STUDY_DB_PASSWORD}
+      driver-class-name: org.postgresql.Driver
 
-# --- 추후 JasyptConfig 추가 시 해제 ---
-# jasypt:
-#   encryptor:
-#     password: ${JASYPT_ENCRYPTOR_PASSWORD}
+jasypt:
+  encryptor:
+    bean: jasyptStringEncryptor
+    password: ${JASYPT_ENCRYPTOR_PASSWORD}
 
 banner:
   lavender: "\u001b[38;5;183m"
