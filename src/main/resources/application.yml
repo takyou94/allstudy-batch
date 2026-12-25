@@ -31,3 +31,7 @@ spring:
 # jasypt:
 #   encryptor:
 #     password: ${JASYPT_ENCRYPTOR_PASSWORD}
+
+banner:
+  lavender: "\u001b[38;5;183m"
+  soft-purple: "\u001b[38;5;147m"

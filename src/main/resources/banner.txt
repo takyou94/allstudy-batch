@@ -1,0 +1,7 @@
+${banner.lavender}
+ █████  ██      ██              ██████   █████  ████████  ██████ ██   ██
+██   ██ ██      ██              ██   ██ ██   ██    ██    ██      ██   ██
+███████ ██      ██      ███████ ██████  ███████    ██    ██      ███████
+██   ██ ██      ██              ██   ██ ██   ██    ██    ██      ██   ██
+██   ██ ███████ ███████         ██████  ██   ██    ██     ██████ ██   ██
+${AnsiColor.BRIGHT_WHITE} :: ALL-BATCH API SERVER :: ${banner.soft-purple}(Spring Boot v${spring-boot.version})${AnsiColor.DEFAULT}
