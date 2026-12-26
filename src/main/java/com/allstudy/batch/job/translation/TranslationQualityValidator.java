@@ -27,7 +27,7 @@ public class TranslationQualityValidator {
     /** 학습자용 뉘앙스 팁(usage_note) 정제 — 기준 미달 시 null 반환(핵심 뜻 적재는 유지) */
     public String sanitizeUsageNote(String usageNote, String targetLang) {
         if (usageNote == null || usageNote.isBlank()) return null;
-        String trimmed = usageNote.trim();
+        String trimmed = usageNote.replace("`", "'").trim(); // 백틱을 작은따옴표로 안전 치환
         if (trimmed.length() > 300 || BAD_ARTIFACT_PATTERN.matcher(trimmed).find()) return null;
         if ("ko".equalsIgnoreCase(targetLang) && !HANGUL_PATTERN.matcher(trimmed).find()) return null;
         return trimmed;

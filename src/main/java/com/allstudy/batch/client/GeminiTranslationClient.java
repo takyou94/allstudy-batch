@@ -96,15 +96,15 @@ public class GeminiTranslationClient {
                 Translate every item accurately according to its exact partOfSpeech, topic, and English definition.
 
                 Strict rules:
-                1. Return ONLY a JSON array matching the input items by "senseId".
-                2. "glossText": Concise dictionary meaning(s) for a flashcard (1 to 3 core meanings separated by ", ", max 40 chars). Match the partOfSpeech strictly (e.g. VERB ends in ~하다/가다, NOUN is a noun). Do NOT write a verbose sentence translation of the definition.
-                3. "usageNote": One concise learner-friendly nuance or usage tip in %s (max 100 chars).
+                1. Return ONLY a JSON array matching every input item by "senseId".
+                2. "glossText": Concise, natural modern %s dictionary meaning(s) for a flashcard (1 to 3 core meanings separated by ", ", max 40 chars). Match the partOfSpeech strictly (e.g., VERB ends in ~하다/가다, NOUN is a natural noun phrase). Avoid awkward literal translations or unnatural loanwords. Do NOT write a verbose sentence translation of the definition.
+                3. "usageNote": REQUIRED for every item (never leave empty). Write one concise learner-friendly nuance, register, or usage tip in %s (15 to 100 chars). Use plain text only—do NOT use markdown, backticks (`), curly braces ({}), or square brackets ([]).
                 4. "exampleKo": Natural, idiomatic %s translation of "example" matching the sense context. If "example" is empty, return "".
                 5. Output schema per element: {"senseId": number, "glossText": string, "usageNote": string, "exampleKo": string}
 
                 Input JSON:
                 %s
-                """.formatted(langName, langName, langName, objectMapper.writeValueAsString(itemsPayload));
+                """.formatted(langName, langName, langName, langName, objectMapper.writeValueAsString(itemsPayload));
 
         JsonNode arrayNode = callGeminiJson(prompt);
         List<RawSenseTranslation> results = new ArrayList<>();
