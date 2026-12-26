@@ -36,7 +36,7 @@ app:
     # 기존 datasource, batch 유지
     external-api:
       datamuse-url: https://api.datamuse.com
-      free-dict-url: https://api.dictionaryapi.dev/api/v23
+      free-dict-url: https://api.dictionaryapi.dev/api/v2
 
   batch:
     # cli: BatchJobRunner 활성 / web: @RestController 활성
