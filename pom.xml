@@ -23,8 +23,8 @@
       <artifactId>spring-boot-starter-batch-jdbc</artifactId>
     </dependency>
 
-    <!-- 내장 톰캣 없이 외부 무료 API(단어·예문·이미지 등)를 호출하기 위한 HTTP 클라이언트 스타터
-         RestClient.Builder 자동 설정과 JSON 직렬화/역직렬화(Jackson 3)를 포함 -->
+    <!-- 외부 무료 API(단어·예문·어휘·이미지 등) 호출용 HTTP 클라이언트 스타터
+         RestClient.Builder 자동 설정과 JSON 직렬화/역직렬화(Jackson 3)를 제공 -->
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-restclient</artifactId>
@@ -46,7 +46,7 @@
     </dependency>
 
     <!-- JUnit 기반 단위 테스트, @SpringBatchTest(JobOperatorTestUtils) 및 JDBC 테스트 실행을 위한 라이브러리
-         내부적으로 spring-boot-starter-test를 포함 -->
+         내부적으로 기본 테스트 코어(spring-boot-starter-test 모듈)를 포함 -->
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-batch-jdbc-test</artifactId>
@@ -60,6 +60,14 @@
       <scope>test</scope>
     </dependency>
 
+    <!-- 수동 배치 실행 REST 컨트롤러(mode=web) 제공용 스타터 (내장 톰캣 포함)
+         CLI 배치 전용 모드에서는 spring.main.web-application-type=none 설정으로 톰캣 기동을 비활성화 -->
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-webmvc</artifactId>
+    </dependency>
+
+    <!-- 보일러플레이트 코드(Getter, Setter, Builder, Slf4j 등) 제거용 컴파일 타임 라이브러리 -->
     <dependency>
       <groupId>org.projectlombok</groupId>
       <artifactId>lombok</artifactId>
