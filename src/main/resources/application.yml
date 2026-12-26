@@ -37,6 +37,9 @@ app:
   external-api:
     datamuse-url: https://api.datamuse.com
     free-dict-url: https://api.dictionaryapi.dev/api/v2
+    gemini-url: https://generativelanguage.googleapis.com
+    gemini-model: ${GEMINI_MODEL:gemini-3.5-flash-lite}
+    gemini-api-key: ${GEMINI_API_KEY:}
 
   batch:
     # cli: BatchJobRunner 활성 / web: @RestController 활성
