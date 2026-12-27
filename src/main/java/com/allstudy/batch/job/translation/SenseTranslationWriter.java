@@ -1,24 +1,26 @@
 package com.allstudy.batch.job.translation;
 
 import com.allstudy.batch.job.translation.TranslationModels.SenseTranslationResult;
+import com.allstudy.batch.repository.translation.writer.TranslationWriterRepository;
 import java.util.List;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.batch.infrastructure.item.Chunk;
 import org.springframework.batch.infrastructure.item.ItemWriter;
-import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
 
+/**
+ * [translationFillJob Step 1 Writer: 의미 + 대표 예문 번역 적재]
+ * - 실제 SQL은 TranslationWriterRepository에 위임하고 묶음 단위 적재 순서만 조율
+ */
 @Slf4j
 @Component
+@RequiredArgsConstructor
 public class SenseTranslationWriter implements ItemWriter<List<SenseTranslationResult>> {
 
-    private final JdbcClient studyJdbc;
+    private final TranslationWriterRepository writerRepository;
 
-    public SenseTranslationWriter(@Qualifier("studyJdbcClient") JdbcClient studyJdbc) {
-        this.studyJdbc = studyJdbc;
-    }
-
+    /** 검증 완료된 의미 번역 및 동반 대표 예문 번역을 all_study DB에 UPSERT */
     @Override
     public void write(Chunk<? extends List<SenseTranslationResult>> chunk) {
         int senseUpserts = 0;
@@ -26,50 +28,21 @@ public class SenseTranslationWriter implements ItemWriter<List<SenseTranslationR
 
         for (List<SenseTranslationResult> batch : chunk) {
             for (SenseTranslationResult item : batch) {
-                senseUpserts += studyJdbc.sql("""
-                        INSERT INTO sense_translations (
-                            sense_id, target_lang_code, gloss_text, usage_note,
-                            source_code, is_verified, is_active
-                        ) VALUES (
-                            :senseId, :targetLang, :glossText, :usageNote,
-                            :sourceCode, FALSE, TRUE
-                        )
-                        ON CONFLICT (sense_id, target_lang_code) DO UPDATE SET
-                            gloss_text  = EXCLUDED.gloss_text,
-                            usage_note  = EXCLUDED.usage_note,
-                            source_code = EXCLUDED.source_code,
-                            is_active   = TRUE,
-                            updated_at  = NOW()
-                        WHERE sense_translations.is_verified = FALSE
-                        """)
-                        .param("senseId", item.senseId())
-                        .param("targetLang", item.targetLang())
-                        .param("glossText", item.glossText())
-                        .param("usageNote", item.usageNote())
-                        .param("sourceCode", TranslationModels.SOURCE_CODE)
-                        .update();
+                senseUpserts += writerRepository.upsertSenseTranslation(
+                        item.senseId(),
+                        item.targetLang(),
+                        item.glossText(),
+                        item.usageNote(),
+                        TranslationModels.SOURCE_CODE
+                );
 
                 if (item.primarySentenceId() != null && item.exampleTranslatedText() != null) {
-                    sentenceUpserts += studyJdbc.sql("""
-                            INSERT INTO sentence_translations (
-                                sentence_id, target_lang_code, translated_text,
-                                source_code, is_verified, is_active
-                            ) VALUES (
-                                :sentenceId, :targetLang, :translatedText,
-                                :sourceCode, FALSE, TRUE
-                            )
-                            ON CONFLICT (sentence_id, target_lang_code) DO UPDATE SET
-                                translated_text = EXCLUDED.translated_text,
-                                source_code     = EXCLUDED.source_code,
-                                is_active       = TRUE,
-                                updated_at      = NOW()
-                            WHERE sentence_translations.is_verified = FALSE
-                            """)
-                            .param("sentenceId", item.primarySentenceId())
-                            .param("targetLang", item.targetLang())
-                            .param("translatedText", item.exampleTranslatedText())
-                            .param("sourceCode", TranslationModels.SOURCE_CODE)
-                            .update();
+                    sentenceUpserts += writerRepository.upsertSentenceTranslation(
+                            item.primarySentenceId(),
+                            item.targetLang(),
+                            item.exampleTranslatedText(),
+                            TranslationModels.SOURCE_CODE
+                    );
                 }
             }
         }

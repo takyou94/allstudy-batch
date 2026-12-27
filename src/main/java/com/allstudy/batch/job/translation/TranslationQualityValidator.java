@@ -1,8 +1,14 @@
 package com.allstudy.batch.job.translation;
 
 import java.util.regex.Pattern;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
+/**
+ * [번역 결과 품질 게이트]
+ * - 영문 원문 잔존, 한글 누락, 깨진 JSON/마크다운 문자가 DB에 적재되는 것을 사전 차단
+ */
+@Slf4j
 @Component
 public class TranslationQualityValidator {
 
@@ -24,12 +30,18 @@ public class TranslationQualityValidator {
         return true;
     }
 
-    /** 학습자용 뉘앙스 팁(usage_note) 정제 — 기준 미달 시 null 반환(핵심 뜻 적재는 유지) */
+    /** 학습자용 뉘앙스 팁(usage_note) 정제 — 백틱은 안전 치환하고 기준 미달 시 warn 로그 후 null 반환 */
     public String sanitizeUsageNote(String usageNote, String targetLang) {
         if (usageNote == null || usageNote.isBlank()) return null;
-        String trimmed = usageNote.replace("`", "'").trim(); // 백틱을 작은따옴표로 안전 치환
-        if (trimmed.length() > 300 || BAD_ARTIFACT_PATTERN.matcher(trimmed).find()) return null;
-        if ("ko".equalsIgnoreCase(targetLang) && !HANGUL_PATTERN.matcher(trimmed).find()) return null;
+        String trimmed = usageNote.replace("`", "'").trim();
+        if (trimmed.length() > 300 || BAD_ARTIFACT_PATTERN.matcher(trimmed).find()) {
+            log.warn("[QualityGate] usage_note 제외(형식/길이 미달) - raw='{}'", usageNote);
+            return null;
+        }
+        if ("ko".equalsIgnoreCase(targetLang) && !HANGUL_PATTERN.matcher(trimmed).find()) {
+            log.warn("[QualityGate] usage_note 제외(한글 누락) - raw='{}'", usageNote);
+            return null;
+        }
         return trimmed;
     }
 

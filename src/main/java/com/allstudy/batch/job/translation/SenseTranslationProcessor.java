@@ -22,6 +22,10 @@ import org.springframework.batch.infrastructure.item.ItemProcessor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
+/**
+ * [translationFillJob Step 1 Processor: 의미 + 대표 예문 묶음 번역 및 품질 검증]
+ * - 최대 5건씩 Gemini API 호출 -> 핵심 뜻·뉘앙스 팁·대표 예문 번역 품질 게이트 통과분만 Writer로 전달
+ */
 @Slf4j
 @Component
 @StepScope
@@ -33,25 +37,30 @@ public class SenseTranslationProcessor
     private final String targetLang;
     private JobExecution jobExecution;
 
+    /** 외부 API 클라이언트·품질 검증기 주입 및 대상 언어 코드 초기화 */
     public SenseTranslationProcessor(
             GeminiTranslationClient geminiClient,
             TranslationQualityValidator validator,
             @Value("#{jobParameters['targetLang'] ?: 'ko'}") String targetLang) {
         this.geminiClient = geminiClient;
         this.validator = validator;
-        this.targetLang = targetLang.trim().toLowerCase(Locale.ROOT);
+        this.targetLang = (targetLang == null || targetLang.isBlank())
+                ? "ko"
+                : targetLang.trim().toLowerCase(Locale.ROOT);
     }
 
+    /** Step 시작 시 429 한도 상태 공유를 위한 JobExecution 보관 */
     @Override
     public void beforeStep(StepExecution stepExecution) {
         this.jobExecution = stepExecution.getJobExecution();
     }
 
+    /** 의미 묶음을 Gemini API로 번역하고 품질 검증을 통과한 항목만 반환 (429 도달 시 안전 조기 종료) */
     @Override
     public List<SenseTranslationResult> process(List<SenseTarget> batch) throws Exception {
         if (batch == null || batch.isEmpty()) return null;
 
-        // 무료 티어 RPM 제한 보호용 딜레이
+        // 무료 티어 분당 요청 한도 보호용 간격
         Thread.sleep(1500);
 
         List<RawSenseTranslation> rawList;
@@ -81,31 +90,38 @@ public class SenseTranslationProcessor
                 continue;
             }
 
-            String usageNote = validator.sanitizeUsageNote(raw.usageNote(), targetLang);
-
-            String exampleTranslated = null;
-            if (target.primarySentenceId() != null
-                    && target.primaryExample() != null
-                    && !target.primaryExample().isBlank()) {
-                if (validator.isValidSentenceTranslation(raw.exampleKo(), target.primaryExample(), targetLang)) {
-                    exampleTranslated = raw.exampleKo().trim();
-                } else {
-                    log.warn("[QualityGate] 대표 예문 번역 탈락(의미 번역은 유지) - senseId={}, sentenceId={}, translated='{}'",
-                            target.senseId(), target.primarySentenceId(), raw.exampleKo());
-                }
-            }
+            String cleanUsageNote = validator.sanitizeUsageNote(raw.usageNote(), targetLang);
+            String validExample = resolveValidExample(target, raw.exampleKo());
 
             passed.add(new SenseTranslationResult(
                     target.senseId(),
                     targetLang,
                     raw.glossText().trim(),
-                    usageNote,
-                    target.primarySentenceId(),
-                    exampleTranslated
+                    cleanUsageNote,
+                    validExample != null ? target.primarySentenceId() : null,
+                    validExample
             ));
         }
 
         log.info("[SenseTrProcessor] 의미 묶음 번역 완료 - 요청={}건, 품질통과={}건", batch.size(), passed.size());
         return passed.isEmpty() ? null : passed;
+    }
+
+    /** 대표 예문 원문이 존재할 때 번역 결과의 품질을 검증해 통과 시 반환 */
+    private String resolveValidExample(SenseTarget target, String rawExampleTranslation) {
+        if (target.primarySentenceId() == null
+                || target.primaryExample() == null
+                || target.primaryExample().isBlank()) {
+            return null;
+        }
+
+        if (!validator.isValidSentenceTranslation(rawExampleTranslation, target.primaryExample(), targetLang)) {
+            if (rawExampleTranslation != null && !rawExampleTranslation.isBlank()) {
+                log.warn("[QualityGate] 대표 예문 번역 탈락 - sentenceId={}, translated='{}'",
+                        target.primarySentenceId(), rawExampleTranslation);
+            }
+            return null;
+        }
+        return rawExampleTranslation.trim();
     }
 }

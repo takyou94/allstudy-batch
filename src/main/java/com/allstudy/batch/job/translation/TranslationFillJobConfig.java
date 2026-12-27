@@ -5,11 +5,11 @@ import com.allstudy.batch.job.translation.TranslationModels.SenseTarget;
 import com.allstudy.batch.job.translation.TranslationModels.SenseTranslationResult;
 import com.allstudy.batch.job.translation.TranslationModels.SentenceTarget;
 import com.allstudy.batch.job.translation.TranslationModels.SentenceTranslationResult;
+import com.allstudy.batch.repository.translation.writer.TranslationWriterRepository;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.batch.core.job.Job;
 import org.springframework.batch.core.job.builder.JobBuilder;
-import org.springframework.batch.core.listener.StepExecutionListener;
 import org.springframework.batch.core.repository.JobRepository;
 import org.springframework.batch.core.step.Step;
 import org.springframework.batch.core.step.builder.StepBuilder;
@@ -17,7 +17,6 @@ import org.springframework.batch.infrastructure.repeat.RepeatStatus;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.PlatformTransactionManager;
 
 /**
@@ -30,6 +29,8 @@ import org.springframework.transaction.PlatformTransactionManager;
 @RequiredArgsConstructor
 public class TranslationFillJobConfig {
 
+    private final TranslationWriterRepository writerRepository;
+
     private final SenseTranslationReader senseReader;
     private final SenseTranslationProcessor senseProcessor;
     private final SenseTranslationWriter senseWriter;
@@ -38,6 +39,7 @@ public class TranslationFillJobConfig {
     private final SentenceTranslationProcessor sentenceProcessor;
     private final SentenceTranslationWriter sentenceWriter;
 
+    /** Step 0 -> Step 1 -> Step 2 순차 실행 Job 조립 */
     @Bean
     public Job translationFillJob(
             JobRepository jobRepository,
@@ -53,27 +55,20 @@ public class TranslationFillJobConfig {
                 .build();
     }
 
+    /** Step 0: all_batch.etl_source_registry에 GEMINI_API 출처 자동 보장 */
     @Bean
     public Step translationRegistryInitStep(
             JobRepository jobRepository,
-            @Qualifier("batchTransactionManager") PlatformTransactionManager batchTx,
-            @Qualifier("batchJdbcClient") JdbcClient batchJdbc) {
+            @Qualifier("batchTransactionManager") PlatformTransactionManager batchTx) {
         return new StepBuilder("translationRegistryInitStep", jobRepository)
                 .tasklet((contribution, chunkContext) -> {
-                    batchJdbc.sql("""
-                            INSERT INTO etl_source_registry (
-                                source_code, source_name, base_url, license_policy, is_enabled
-                            ) VALUES (
-                                'GEMINI_API', 'Google Gemini API', 'https://generativelanguage.googleapis.com', 'GOOGLE_AI_TERMS', TRUE
-                            )
-                            ON CONFLICT (source_code) DO NOTHING
-                            """).update();
+                    writerRepository.upsertGeminiSourceRegistry();
                     return RepeatStatus.FINISHED;
                 }, batchTx)
                 .build();
     }
 
-    /** 1 Chunk = 1 API 호출(최대 5건) 단위로 즉시 커밋하여 중간 429 발생 시 기처리분 보존 */
+    /** Step 1: 1 Chunk = 1 API 호출(최대 5건) 단위로 즉시 커밋하여 중간 429 발생 시 기처리분 보존 */
     @Bean
     public Step senseTranslationStep(
             JobRepository jobRepository,
@@ -84,11 +79,12 @@ public class TranslationFillJobConfig {
                 .reader(senseReader)
                 .processor(senseProcessor)
                 .writer(senseWriter)
-                .listener((StepExecutionListener) senseReader)
-                .listener((StepExecutionListener) senseProcessor)
+                .listener(senseReader)
+                .listener(senseProcessor)
                 .build();
     }
 
+    /** Step 2: Step 1 이후 잔여 미번역 예문을 1 API 호출(최대 5건) 단위로 번역·적재 */
     @Bean
     public Step sentenceTranslationStep(
             JobRepository jobRepository,
@@ -99,8 +95,8 @@ public class TranslationFillJobConfig {
                 .reader(sentenceReader)
                 .processor(sentenceProcessor)
                 .writer(sentenceWriter)
-                .listener((StepExecutionListener) sentenceReader)
-                .listener((StepExecutionListener) sentenceProcessor)
+                .listener(sentenceReader)
+                .listener(sentenceProcessor)
                 .build();
     }
 }

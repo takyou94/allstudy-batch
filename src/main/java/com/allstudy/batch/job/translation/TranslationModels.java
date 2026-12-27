@@ -2,6 +2,7 @@ package com.allstudy.batch.job.translation;
 
 /**
  * [translationFillJob 공용 DTO 및 상수 모음]
+ * - Step 간 429 한도 초과 공유 키, 출처 코드, Reader/Processor/Writer 전달용 record 정의
  */
 public final class TranslationModels {
 
