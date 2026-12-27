@@ -22,7 +22,7 @@ import org.springframework.transaction.PlatformTransactionManager;
  * [Job 1 구성: wordAutoCollectJob]
  * - Step 0 (wordReferenceInitStep): Workflow/REST에서 넘긴 topic(및 선택 topicNameKo)을 기준으로
  *   DB(topic_i18n) 조회 -> 기본값 폴백 순서로 기준 데이터를 자동 초기화
- * - Step 1 (wordAutoCollectStep)  : Datamuse -> Free Dictionary -> Multi-DB 적재 + Unsplash 큐 등록
+ * - Step 1 (wordAutoCollectStep)  : Datamuse -> Free Dictionary -> Multi-DB 적재
  */
 @Slf4j
 @Configuration
@@ -78,9 +78,8 @@ public class WordAutoCollectJobConfig {
                     batchJdbc.sql("""
                             INSERT INTO etl_source_registry (source_code, source_name, base_url, license_policy, is_enabled)
                             VALUES
-                              ('DATAMUSE',  'Datamuse Word API',   'https://api.datamuse.com',             'PUBLIC_API',       TRUE),
-                              ('FREE_DICT', 'Free Dictionary API', 'https://api.dictionaryapi.dev/api/v2', 'CC-BY-SA-3.0',     TRUE),
-                              ('UNSPLASH',  'Unsplash Image API',  'https://api.unsplash.com',             'UNSPLASH_HOTLINK', TRUE)
+                              ('DATAMUSE',  'Datamuse Word API',   'https://api.datamuse.com',             'PUBLIC_API',   TRUE),
+                              ('FREE_DICT', 'Free Dictionary API', 'https://api.dictionaryapi.dev/api/v2', 'CC-BY-SA-3.0', TRUE)
                             ON CONFLICT (source_code) DO NOTHING
                             """).update();
 

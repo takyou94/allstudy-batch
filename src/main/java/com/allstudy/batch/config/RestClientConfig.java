@@ -10,8 +10,8 @@ import org.springframework.web.client.RestClient;
 import java.time.Duration;
 
 /**
- * [외부 무료 API 전용 RestClient 설정]
- * - Datamuse, Free Dictionary, Unsplash 각각 전용 Base URL·인증 헤더·타임아웃(연결 5초/응답 10초) 적용
+ * [외부 API 전용 RestClient 설정]
+ * - Datamuse, Free Dictionary(연결 5초/응답 10초) 및 Gemini(연결 5초/응답 30초·API Key 헤더) 전용 클라이언트 등록
  */
 @Configuration
 public class RestClientConfig {

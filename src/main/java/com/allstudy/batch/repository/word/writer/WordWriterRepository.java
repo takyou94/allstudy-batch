@@ -7,7 +7,7 @@ import org.springframework.stereotype.Repository;
 
 /**
  * [Job 1 Writer 전담 Repository]
- * - all_batch DB: Free Dictionary 원본 스냅샷 저장 및 Unsplash 이미지 수집 큐 등록
+ * - all_batch DB: Free Dictionary 원본 스냅샷 저장
  * - all_study DB: 표제어, 오디오, 발음, 의미, 주제 매핑, 영문 예문 무중복 UPSERT
  */
 @Repository
@@ -46,24 +46,6 @@ public class WordWriterRepository {
                 .param("topic", topicCode)
                 .param("payload", payloadJson)
                 .param("hash", payloadHash)
-                .update();
-    }
-
-    /** [all_batch] 대표 의미에 대한 Unsplash 이미지 수집 작업 큐 등록 (중복 무시) */
-    public void enqueueUnsplashImageTask(String topicCode, String requestKey, String requestParamsJson) {
-        batchJdbc.sql("""
-                INSERT INTO etl_collect_queue (
-                    source_code, domain_type, lang_code, topic_code,
-                    request_key, request_params, priority, collect_status
-                ) VALUES (
-                    'UNSPLASH', 'IMAGE', 'en', :topicCode,
-                    :requestKey, CAST(:params AS jsonb), 100, 'READY'
-                )
-                ON CONFLICT (source_code, domain_type, lang_code, request_key) DO NOTHING
-                """)
-                .param("topicCode", topicCode)
-                .param("requestKey", requestKey)
-                .param("params", requestParamsJson)
                 .update();
     }
 
