@@ -15,8 +15,8 @@ import org.springframework.web.client.RestClient;
 /**
  * [Datamuse 외부 API 클라이언트]
  * - 무료 / API 키 불필요
- * - rel_trg+topics(실전 연상 어휘)와 ml(핵심 유의어·동사)을 혼합 조회해
- *   희귀 어휘 편중을 줄이고 사용 빈도(f:) 기준 실용 단어를 우선 반환
+ * - rel_trg+topics(실전 연상 어휘)와 ml(핵심 유의어·동사)을 혼합 조회
+ * - 이미 수집된 단어(excludeWords)는 제외하고 신규 단어만 최대 maxWords건 반환
  */
 @Slf4j
 @Component
@@ -24,7 +24,8 @@ public class DatamuseClient {
 
     /** 실생활 빈출 어휘 우선 기준 (Datamuse 100만 단어당 등장 빈도 f: >= 1.0) */
     private static final BigDecimal MIN_COMMON_FREQ = BigDecimal.ONE;
-    private static final int MAX_FETCH_LIMIT = 200;
+    /** Datamuse API 공식 max 상한 */
+    private static final int MAX_FETCH_LIMIT = 1000;
 
     private final RestClient restClient;
 
@@ -37,11 +38,26 @@ public class DatamuseClient {
 
     private record DatamuseItem(String word, List<String> tags) {}
 
-    /** 주제 키워드로 실전 연상 어휘 + 핵심 유의어를 혼합해 최대 maxWords건 조회 */
+    /** 기존 호출 호환용 오버로드 */
     public List<WordSeed> fetchByTopic(String topic, int maxWords) {
-        int fetchMax = Math.min(Math.max(maxWords * 3, 30), MAX_FETCH_LIMIT);
+        return fetchByTopic(topic, maxWords, Set.of());
+    }
 
-        // 1) 주제 한정 연상 어휘 (예: travel -> passport, visa, tourism, luggage, hotel 등)
+    /** 주제 키워드로 기수집 단어(excludeWords)를 제외한 신규 영단어 최대 maxWords건 조회 */
+    public List<WordSeed> fetchByTopic(String topic, int maxWords, Set<String> excludeWords) {
+        Set<String> excluded = new LinkedHashSet<>();
+        if (excludeWords != null) {
+            for (String w : excludeWords) {
+                if (w != null && !w.isBlank()) {
+                    excluded.add(w.trim().toLowerCase(Locale.ROOT));
+                }
+            }
+        }
+
+        // 이미 적재된 단어 수만큼 여유 있게 후보를 조회 (최소 100, 최대 1000)
+        int fetchMax = Math.min(Math.max(maxWords * 4 + excluded.size(), 100), MAX_FETCH_LIMIT);
+
+        // 1) 주제 한정 연상 어휘 (예: travel -> passport, visa, tourism, luggage 등)
         List<WordSeed> triggered = normalizeAndPrioritize(
                 fetchRaw("rel_trg", topic, topic, fetchMax));
 
@@ -54,11 +70,11 @@ public class DatamuseClient {
             return List.of();
         }
 
-        // 3) 연상 어휘(2) : 유의어(1) 비율로 중복 제거하며 교차 병합
-        List<WordSeed> merged = mergeBalanced(triggered, similar, maxWords);
+        // 3) 기존 적재 단어를 건너뛰며 연상 어휘(2) : 유의어(1) 비율로 신규 단어만 병합
+        List<WordSeed> merged = mergeBalanced(triggered, similar, maxWords, excluded);
 
-        log.info("[Datamuse] topic={} | 연상어 {}건 + 유의어 {}건 -> 최종 {}건 (maxWords={})",
-                topic, triggered.size(), similar.size(), merged.size(), maxWords);
+        log.info("[Datamuse] topic={} | 후보(연상 {}건 + 유의 {}건), 기수집 제외 풀={}건 -> 신규 {}건 (요청 maxWords={})",
+                topic, triggered.size(), similar.size(), excluded.size(), merged.size(), maxWords);
         return merged;
     }
 
@@ -85,10 +101,7 @@ public class DatamuseClient {
         }
     }
 
-    /**
-     * 알파벳 단일 단어만 필터링하고, Datamuse 연관도 순서를 유지한 채
-     * 실사용 빈도(f >= 1.0) 단어를 앞쪽, 희귀 단어(f < 1.0)를 뒤쪽으로 배치
-     */
+    /** 알파벳 단일 단어만 필터링하고 실사용 빈도(f >= 1.0) 단어를 앞쪽에 배치 */
     private List<WordSeed> normalizeAndPrioritize(DatamuseItem[] items) {
         List<WordSeed> common = new ArrayList<>();
         List<WordSeed> rare = new ArrayList<>();
@@ -111,10 +124,16 @@ public class DatamuseClient {
         return ordered;
     }
 
-    /** 연상 어휘 2개 : 유의어 1개 비율로 중복 없이 최대 maxWords건 병합 */
-    private List<WordSeed> mergeBalanced(List<WordSeed> primary, List<WordSeed> secondary, int maxWords) {
+    /** 기수집 단어를 제외하고 연상 어휘 2개 : 유의어 1개 비율로 최대 maxWords건 병합 */
+    private List<WordSeed> mergeBalanced(
+            List<WordSeed> primary,
+            List<WordSeed> secondary,
+            int maxWords,
+            Set<String> excluded) {
+
         List<WordSeed> result = new ArrayList<>(maxWords);
-        Set<String> seen = new LinkedHashSet<>();
+        // 기수집 단어를 미리 seen에 넣어두어 자연스럽게 스킵
+        Set<String> seen = new LinkedHashSet<>(excluded);
 
         int i = 0;
         int j = 0;
