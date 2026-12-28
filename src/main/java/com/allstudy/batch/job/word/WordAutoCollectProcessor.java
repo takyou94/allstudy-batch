@@ -6,6 +6,7 @@ import com.allstudy.batch.common.HashNormalizer;
 import com.allstudy.batch.repository.word.processor.WordProcessorRepository;
 import com.allstudy.batch.repository.word.processor.WordProcessorRepository.DbSense;
 import com.allstudy.batch.repository.word.processor.WordProcessorRepository.DbSenseMatch;
+import com.allstudy.batch.repository.word.progress.WordProgressRepository;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -29,11 +30,12 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * [Job 1 Processor: Free Dictionary 정제 + 굴절형/철자 변이 원형 정규화]
+ * [Job 1 Processor: Free Dictionary 정제 + 굴절형/철자 변이 원형 정규화 + 스킵 이력 기록]
  * 1) lexeme_forms 역추적으로 기등록 활용형 즉시 원형 매핑/스킵
  * 2) 독립 -ing 명사 판별 (구체 명사 정의 2건 이상이면 분사 메타 정의만 제거 후 유지)
  * 3) 굴절형·영/미 철자 변이 원형 후보 대조 (스킵 또는 원형 치환)
  * 4) 동일 주제 내 동일 sense_hash 중복 차단 및 품사 균형(최대 3개) 선별
+ * 5) 탈락 시 etl_word_skip_history에 GLOBAL/TOPIC 스킵 이력 무중복 기록
  */
 @Slf4j
 @Component
@@ -43,12 +45,10 @@ public class WordAutoCollectProcessor implements ItemProcessor<DatamuseClient.Wo
     private static final int MAX_SENSES = 3;
     private static final List<String> POS_PRIORITY = List.of("VERB", "NOUN", "ADJ", "ADV");
 
-    /** 단순 동명사 행위 정의("The act of ...") 판별 패턴 */
     private static final Pattern GERUND_DEF_PATTERN = Pattern.compile(
             "(?i)^(?:\\([^)]*\\)\\s*)*(?:the\\s+)?(?:act|action|process|activity|state|instance|practice|fact)\\s+of\\b"
     );
 
-    /** 사전 정의 내 명시적 철자 변이·굴절 참조("Alternative spelling of X", "plural of X" 등) 추출 패턴 */
     private static final Pattern VARIANT_REF_PATTERN = Pattern.compile(
             "(?i)(?:alternative\\s+(?:spelling|form)|(?:british|uk|us|american|commonwealth)\\s+spelling|"
                     + "plural|(?:simple\\s+)?past\\s+(?:tense\\s+)?(?:and\\s+past\\s+participle\\s+)?|"
@@ -56,13 +56,11 @@ public class WordAutoCollectProcessor implements ItemProcessor<DatamuseClient.Wo
                     + "(?:comparative|superlative)\\s+form)\\s+of\\s+([a-zA-Z]+)\\b"
     );
 
-    /** 독립 -ing 명사 보호 시 제거할 분사·굴절 메타 정의 패턴 */
     private static final Pattern INFLECTION_META_PATTERN = Pattern.compile(
             "(?i)^(?:\\([^)]*\\)\\s*)*(?:(?:present|past)\\s+participle|plural|simple\\s+past|"
                     + "third-person\\s+singular|alternative\\s+(?:spelling|form))\\s+of\\b"
     );
 
-    /** 정의 유사도 계산 시 제외할 영어 기능어(불용어) */
     private static final Set<String> STOP_WORDS = Set.of(
             "a", "an", "the", "to", "of", "in", "on", "at", "by", "for", "from",
             "with", "into", "or", "and", "as", "is", "be", "that", "which", "one", "who"
@@ -71,10 +69,11 @@ public class WordAutoCollectProcessor implements ItemProcessor<DatamuseClient.Wo
     private final FreeDictionaryClient freeDictClient;
     private final ObjectMapper objectMapper;
     private final WordProcessorRepository processorRepository;
+    private final WordProgressRepository progressRepository;
     private final String topicCode;
 
     /** 동일 Step 실행 내 중복 DB/HTTP 조회 방지용 인메모리 캐시 */
-    private final Map<String, Optional<LoadedDict>> dictCache = new HashMap<>();
+    private final Map<String, DictLoadResult> dictCache = new HashMap<>();
 
     /** 동일 Step 내 이미 출력한 원형 표제어 추적(커밋 전 중복 적재 차단) */
     private final Set<String> emittedInStep = new HashSet<>();
@@ -83,6 +82,7 @@ public class WordAutoCollectProcessor implements ItemProcessor<DatamuseClient.Wo
             FreeDictionaryClient freeDictClient,
             ObjectMapper objectMapper,
             WordProcessorRepository processorRepository,
+            WordProgressRepository progressRepository,
             @Value("#{jobParameters['topic']}") String topic) {
         if (topic == null || topic.isBlank()) {
             throw new IllegalArgumentException("[입력 필요] topic 파라미터는 필수입니다.");
@@ -90,6 +90,7 @@ public class WordAutoCollectProcessor implements ItemProcessor<DatamuseClient.Wo
         this.freeDictClient = freeDictClient;
         this.objectMapper = objectMapper;
         this.processorRepository = processorRepository;
+        this.progressRepository = progressRepository;
         this.topicCode = HashNormalizer.normalizeWord(topic);
     }
 
@@ -103,12 +104,18 @@ public class WordAutoCollectProcessor implements ItemProcessor<DatamuseClient.Wo
 
     private record LoadedDict(String rawJson, ParsedEntry parsed) {}
 
+    private record DictLoadResult(LoadedDict dict, String failReason) {
+        static DictLoadResult ok(LoadedDict dict) { return new DictLoadResult(dict, null); }
+        static DictLoadResult fail(String reason) { return new DictLoadResult(null, reason); }
+        boolean isFound() { return dict != null; }
+    }
+
     private enum BaseAction { KEEP_CURRENT, SKIP, REPLACE }
 
-    private record BaseDecision(BaseAction action, CollectedWordBundle replacement) {
-        static BaseDecision keep() { return new BaseDecision(BaseAction.KEEP_CURRENT, null); }
-        static BaseDecision skip() { return new BaseDecision(BaseAction.SKIP, null); }
-        static BaseDecision replace(CollectedWordBundle bundle) { return new BaseDecision(BaseAction.REPLACE, bundle); }
+    private record BaseDecision(BaseAction action, CollectedWordBundle replacement, String skipReason, String detailNote) {
+        static BaseDecision keep() { return new BaseDecision(BaseAction.KEEP_CURRENT, null, null, null); }
+        static BaseDecision skip(String reason, String note) { return new BaseDecision(BaseAction.SKIP, null, reason, note); }
+        static BaseDecision replace(CollectedWordBundle bundle) { return new BaseDecision(BaseAction.REPLACE, bundle, null, null); }
     }
 
     @Override
@@ -125,8 +132,15 @@ public class WordAutoCollectProcessor implements ItemProcessor<DatamuseClient.Wo
         }
 
         // 2) 사전 데이터 로드 (캐시 -> DB 스냅샷 -> Free Dictionary API)
-        LoadedDict currentDict = loadDictEntry(normalized);
-        if (currentDict == null || currentDict.parsed().byPos().isEmpty()) {
+        DictLoadResult loadResult = loadDictEntry(normalized);
+        if (!loadResult.isFound()) {
+            progressRepository.recordGlobalSkip(normalized, loadResult.failReason(), "Free Dictionary lookup failed");
+            return null;
+        }
+
+        LoadedDict currentDict = loadResult.dict();
+        if (currentDict.parsed().byPos().isEmpty()) {
+            progressRepository.recordGlobalSkip(normalized, "NO_VALID_SENSE", "No valid definitions parsed");
             return null;
         }
 
@@ -135,33 +149,53 @@ public class WordAutoCollectProcessor implements ItemProcessor<DatamuseClient.Wo
         // 3) 독립 -ing 명사면 분사 메타 정의만 제거하고 유지 / 아니면 원형 후보 대조
         if (isIndependentIngNoun(normalized, parsed)) {
             parsed = stripInflectionMetaDefinitions(parsed);
-            if (parsed.byPos().isEmpty()) return null;
+            if (parsed.byPos().isEmpty()) {
+                progressRepository.recordGlobalSkip(normalized, "NO_VALID_SENSE", "Empty after stripping inflection meta");
+                return null;
+            }
             log.info("[WordProcessor] 독립 -ing 명사 보호 적용(원형 흡수 제외): {}", normalized);
         } else {
             BaseDecision decision = resolveBaseForm(normalized, seed.frequencyScore(), parsed);
-            if (decision.action() == BaseAction.SKIP) return null;
-            if (decision.action() == BaseAction.REPLACE) return decision.replacement();
+            if (decision.action() == BaseAction.SKIP) {
+                progressRepository.recordTopicSkip(topicCode, normalized, decision.skipReason(), decision.detailNote());
+                return null;
+            }
+            if (decision.action() == BaseAction.REPLACE) {
+                return decision.replacement();
+            }
         }
 
         // 4) 동일 주제 내 동일 sense_hash 중복 차단
-        if (isDuplicateSenseInTopic(normalized, parsed)) {
+        String dupHeadword = findDuplicateSenseHeadwordInTopic(normalized, parsed);
+        if (dupHeadword != null) {
+            progressRepository.recordTopicSkip(topicCode, normalized, "INFLECTION_DUP",
+                    "duplicate sense_hash with " + dupHeadword);
             return null;
         }
 
-        return finalizeBundle(seed.word(), normalized, seed.frequencyScore(), currentDict.rawJson(), parsed);
+        CollectedWordBundle bundle = finalizeBundle(
+                seed.word(), normalized, seed.frequencyScore(), currentDict.rawJson(), parsed);
+        if (bundle == null) {
+            progressRepository.recordGlobalSkip(normalized, "NO_VALID_SENSE", "No senses selected");
+        }
+        return bundle;
     }
 
     /** 기등록 활용형 처리: 현재 주제에 원형이 있으면 스킵, 다른 주제에만 있으면 현재 주제에 매핑 */
     private CollectedWordBundle resolveRegisteredCanonical(String formWord, String canonical) throws Exception {
         if (emittedInStep.contains(canonical) || processorRepository.isActiveInTopic(canonical, topicCode)) {
             log.info("[WordProcessor] lexeme_forms 기등록 활용형 스킵: {} -> {}", formWord, canonical);
+            progressRepository.recordTopicSkip(topicCode, formWord, "INFLECTION_DUP", "lexeme_forms -> " + canonical);
             return null;
         }
-        LoadedDict baseDict = loadDictEntry(canonical);
-        if (baseDict == null || baseDict.parsed().byPos().isEmpty()) {
+        DictLoadResult baseResult = loadDictEntry(canonical);
+        if (!baseResult.isFound() || baseResult.dict().parsed().byPos().isEmpty()) {
+            progressRepository.recordTopicSkip(topicCode, formWord, "NO_VALID_SENSE",
+                    "canonical dict unavailable: " + canonical);
             return null;
         }
         log.info("[WordProcessor] lexeme_forms 활용형 -> 타 주제 원형 매핑: {} -> {}", formWord, canonical);
+        LoadedDict baseDict = baseResult.dict();
         return finalizeBundle(canonical, canonical, null, baseDict.rawJson(), baseDict.parsed());
     }
 
@@ -200,27 +234,35 @@ public class WordAutoCollectProcessor implements ItemProcessor<DatamuseClient.Wo
             }
             if (activeInTopic) {
                 log.info("[WordProcessor] 굴절/변이 중복 스킵(현재 주제 기수집 원형): {} -> {}", currentWord, baseCandidate);
-                return BaseDecision.skip();
+                return BaseDecision.skip("INFLECTION_DUP", "active base in topic -> " + baseCandidate);
             }
 
-            LoadedDict baseDict = loadDictEntry(baseCandidate);
-            if (baseDict != null && !baseDict.parsed().byPos().isEmpty()) {
+            DictLoadResult baseResult = loadDictEntry(baseCandidate);
+            if (baseResult.isFound() && !baseResult.dict().parsed().byPos().isEmpty()) {
                 log.info("[WordProcessor] 굴절/변이 -> 타 주제 기수집 원형 매핑: {} -> {}", currentWord, baseCandidate);
-                CollectedWordBundle bundle = finalizeBundle(baseCandidate, baseCandidate, null, baseDict.rawJson(), baseDict.parsed());
-                return bundle != null ? BaseDecision.replace(bundle) : BaseDecision.skip();
+                LoadedDict baseDict = baseResult.dict();
+                CollectedWordBundle bundle = finalizeBundle(
+                        baseCandidate, baseCandidate, null, baseDict.rawJson(), baseDict.parsed());
+                return bundle != null
+                        ? BaseDecision.replace(bundle)
+                        : BaseDecision.skip("NO_VALID_SENSE", "base has no selectable senses -> " + baseCandidate);
             }
             return BaseDecision.keep();
         }
 
         // 2) DB에 아직 없는 신규 원형 후보인 경우
-        LoadedDict baseDict = loadDictEntry(baseCandidate);
-        if (baseDict == null || baseDict.parsed().byPos().isEmpty()) {
+        DictLoadResult baseResult = loadDictEntry(baseCandidate);
+        if (!baseResult.isFound() || baseResult.dict().parsed().byPos().isEmpty()) {
             return BaseDecision.keep();
         }
+        LoadedDict baseDict = baseResult.dict();
         if (isExplicitRef || hasSemanticOverlap(currentParsed, baseDict.parsed())) {
             log.info("[WordProcessor] 굴절/변이 -> 신규 원형 치환 적재: {} -> {}", currentWord, baseCandidate);
-            CollectedWordBundle bundle = finalizeBundle(baseCandidate, baseCandidate, frequencyScore, baseDict.rawJson(), baseDict.parsed());
-            return bundle != null ? BaseDecision.replace(bundle) : BaseDecision.skip();
+            CollectedWordBundle bundle = finalizeBundle(
+                    baseCandidate, baseCandidate, frequencyScore, baseDict.rawJson(), baseDict.parsed());
+            return bundle != null
+                    ? BaseDecision.replace(bundle)
+                    : BaseDecision.skip("NO_VALID_SENSE", "replacement has no selectable senses -> " + baseCandidate);
         }
         return BaseDecision.keep();
     }
@@ -234,32 +276,32 @@ public class WordAutoCollectProcessor implements ItemProcessor<DatamuseClient.Wo
         if (hasOverlapWithDbSenses(currentParsed, dbSenses)) {
             return true;
         }
-        LoadedDict baseDict = loadDictEntry(baseCandidate);
-        return baseDict != null && hasSemanticOverlap(currentParsed, baseDict.parsed());
+        DictLoadResult baseResult = loadDictEntry(baseCandidate);
+        return baseResult.isFound() && hasSemanticOverlap(currentParsed, baseResult.dict().parsed());
     }
 
-    /** 현재 주제 내 다른 표제어와 동일 품사:sense_hash가 겹치는지 검사 */
-    private boolean isDuplicateSenseInTopic(String normalized, ParsedEntry parsed) {
+    /** 현재 주제 내 다른 표제어와 동일 품사:sense_hash가 겹치면 해당 표제어를 반환 */
+    private String findDuplicateSenseHeadwordInTopic(String normalized, ParsedEntry parsed) {
         Set<String> hashes = new HashSet<>();
         parsed.byPos().values().forEach(items -> items.forEach(item -> hashes.add(item.senseHash())));
-        if (hashes.isEmpty()) return false;
+        if (hashes.isEmpty()) return null;
 
         List<DbSenseMatch> matches = processorRepository.findActiveSensesByHashesInTopic(normalized, topicCode, hashes);
         for (DbSenseMatch match : matches) {
             if (parsed.allSenseKeys().contains(match.partOfSpeech() + ":" + match.senseHash())) {
                 log.info("[WordProcessor] 동일 주제 내 동일 의미 해시 중복 스킵: {} == {} ({})",
                         normalized, match.normalizedHeadword(), match.partOfSpeech());
-                return true;
+                return match.normalizedHeadword();
             }
         }
-        return false;
+        return null;
     }
 
     /** 캐시 -> DB 스냅샷 -> Free Dictionary API 순으로 사전 데이터 로드 */
-    private LoadedDict loadDictEntry(String normalizedWord) throws Exception {
-        Optional<LoadedDict> cached = dictCache.get(normalizedWord);
+    private DictLoadResult loadDictEntry(String normalizedWord) throws Exception {
+        DictLoadResult cached = dictCache.get(normalizedWord);
         if (cached != null) {
-            return cached.orElse(null);
+            return cached;
         }
 
         String rawJson = processorRepository.findRawDictSnapshot(normalizedWord).orElse(null);
@@ -269,18 +311,20 @@ public class WordAutoCollectProcessor implements ItemProcessor<DatamuseClient.Wo
         }
 
         if (rawJson == null) {
-            dictCache.put(normalizedWord, Optional.empty());
-            return null;
+            DictLoadResult notFound = DictLoadResult.fail("DICT_404");
+            dictCache.put(normalizedWord, notFound);
+            return notFound;
         }
 
         JsonNode root = objectMapper.readTree(rawJson);
         if (!root.isArray() || root.isEmpty()) {
-            dictCache.put(normalizedWord, Optional.empty());
-            return null;
+            DictLoadResult invalid = DictLoadResult.fail("INVALID_PAYLOAD");
+            dictCache.put(normalizedWord, invalid);
+            return invalid;
         }
 
-        LoadedDict loaded = new LoadedDict(rawJson, parseEntry(root));
-        dictCache.put(normalizedWord, Optional.of(loaded));
+        DictLoadResult loaded = DictLoadResult.ok(new LoadedDict(rawJson, parseEntry(root)));
+        dictCache.put(normalizedWord, loaded);
         return loaded;
     }
 
@@ -394,7 +438,6 @@ public class WordAutoCollectProcessor implements ItemProcessor<DatamuseClient.Wo
 
         Set<String> candidates = new LinkedHashSet<>();
 
-        // -ies / -ied / -ier / -iest -> -y
         if (len > 4 && (word.endsWith("ies") || word.endsWith("ied") || word.endsWith("ier"))) {
             candidates.add(word.substring(0, len - 3) + "y");
         }
@@ -402,7 +445,6 @@ public class WordAutoCollectProcessor implements ItemProcessor<DatamuseClient.Wo
             candidates.add(word.substring(0, len - 4) + "y");
         }
 
-        // 복수형/3인칭 단수 (-es / -s)
         if (len > 4 && word.endsWith("es")) {
             candidates.add(word.substring(0, len - 2));
             candidates.add(word.substring(0, len - 1));
@@ -410,13 +452,11 @@ public class WordAutoCollectProcessor implements ItemProcessor<DatamuseClient.Wo
             candidates.add(word.substring(0, len - 1));
         }
 
-        // 진행형/과거형/비교급/최상급 (-ing / -ed / -er / -est)
         if (len > 4 && word.endsWith("ing")) addStemVariants(candidates, word.substring(0, len - 3));
         if (len > 4 && word.endsWith("ed"))  addStemVariants(candidates, word.substring(0, len - 2));
         if (len > 4 && word.endsWith("er"))  addStemVariants(candidates, word.substring(0, len - 2));
         if (len > 5 && word.endsWith("est")) addStemVariants(candidates, word.substring(0, len - 3));
 
-        // 영/미 철자 변이 (colour -> color, organise -> organize)
         if (len > 4 && word.endsWith("our")) candidates.add(word.substring(0, len - 3) + "or");
         if (len > 4 && word.endsWith("ise")) candidates.add(word.substring(0, len - 3) + "ize");
 

@@ -3,10 +3,14 @@ package com.allstudy.batch.job.word;
 import com.allstudy.batch.client.DatamuseClient;
 import com.allstudy.batch.common.CommonJobExecutionListener;
 import com.allstudy.batch.common.HashNormalizer;
+import com.allstudy.batch.repository.word.progress.WordProgressRepository;
+import com.allstudy.batch.repository.word.progress.WordProgressRepository.TopicProgress;
 import com.allstudy.batch.repository.word.reference.WordReferenceRepository;
 import java.util.Map;
+import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.batch.core.ExitStatus;
 import org.springframework.batch.core.job.Job;
 import org.springframework.batch.core.job.builder.JobBuilder;
 import org.springframework.batch.core.repository.JobRepository;
@@ -20,15 +24,20 @@ import org.springframework.transaction.PlatformTransactionManager;
 
 /**
  * [Job 1 구성: wordAutoCollectJob]
- * - Step 0 (wordReferenceInitStep): 필수 파라미터 검증 및 DB 기준 데이터 준비
- * - Step 1 (wordAutoCollectStep)  : Datamuse -> Free Dictionary -> DB 적재
+ * - Step 0 (wordReferenceInitStep): 필수 파라미터 검증, DB 기준 데이터 준비, 완료 주제 조기 차단
+ * - Step 1 (wordAutoCollectStep)  : Datamuse -> Free Dictionary -> DB 적재 -> 현황판 갱신
  */
 @Slf4j
 @Configuration
 @RequiredArgsConstructor
 public class WordAutoCollectJobConfig {
 
+    private static final Set<String> DONE_STATUSES = Set.of("TARGET_REACHED", "EXHAUSTED", "PAUSED");
+
     private final WordReferenceRepository referenceRepository;
+    private final WordProgressRepository progressRepository;
+    private final WordTopicProgressListener topicProgressListener;
+
     private final WordAutoCollectReader reader;
     private final WordAutoCollectProcessor processor;
     private final WordAutoCollectWriter writer;
@@ -42,11 +51,16 @@ public class WordAutoCollectJobConfig {
         return new JobBuilder("wordAutoCollectJob", jobRepository)
                 .listener(commonJobExecutionListener)
                 .start(wordReferenceInitStep)
-                .next(wordAutoCollectStep)
+                .on(WordCollectContextKeys.SKIP_COLLECT_EXIT_CODE).end()
+                .from(wordReferenceInitStep)
+                .on("COMPLETED").to(wordAutoCollectStep)
+                .from(wordReferenceInitStep)
+                .on("*").fail()
+                .end()
                 .build();
     }
 
-    /** Step 0: 입력 파라미터 검증 후 기준 데이터(API 레지스트리, 언어, 주제) 준비 */
+    /** Step 0: 입력 파라미터 검증 후 기준 데이터 준비 및 완료 주제 조기 차단 */
     @Bean
     public Step wordReferenceInitStep(
             JobRepository jobRepository,
@@ -67,27 +81,44 @@ public class WordAutoCollectJobConfig {
                     String topicNameKo = resolveTopicNameKo(topicCode, getTrimmedParam(params, "topicNameKo"));
                     String topicNameEn = Character.toUpperCase(topicCode.charAt(0)) + topicCode.substring(1);
 
-                    // 4) 주제 저장/갱신
+                    // 4) 주제 저장/갱신 및 현황판 행 보장
                     referenceRepository.upsertTopic(topicCode, topicNameKo, topicNameEn);
+                    progressRepository.ensureTopicProgress(topicCode);
 
-                    log.info("[ReferenceInit] 주제 준비 완료 - topicCode={}, ko='{}', en='{}'",
-                            topicCode, topicNameKo, topicNameEn);
+                    // 5) 이미 완료/일시중지된 주제는 force=true가 아니면 외부 API 호출 없이 조기 종료
+                    boolean force = "true".equalsIgnoreCase(getTrimmedParam(params, "force"));
+                    TopicProgress progress = progressRepository.findTopicProgress(topicCode).orElse(null);
+                    if (!force && progress != null && DONE_STATUSES.contains(progress.collectStatus())) {
+                        log.info("[ReferenceInit] topic='{}' 수집 상태={} (수집={}/{}, 잔여={}) -> force=true 미지정으로 수집을 건너뜁니다.",
+                                topicCode,
+                                progress.collectStatus(),
+                                progress.collectedWordCount(),
+                                progress.targetWordCount() != null ? progress.targetWordCount() : "UNLIMITED",
+                                progress.remainingCandidateCount());
+                        contribution.setExitStatus(new ExitStatus(WordCollectContextKeys.SKIP_COLLECT_EXIT_CODE));
+                        return RepeatStatus.FINISHED;
+                    }
+
+                    log.info("[ReferenceInit] 주제 준비 완료 - topicCode={}, ko='{}', en='{}', force={}",
+                            topicCode, topicNameKo, topicNameEn, force);
                     return RepeatStatus.FINISHED;
                 }, studyTx)
                 .build();
     }
 
-    /** Step 1: 5건 단위 Chunk로 단어 수집 -> 정제 -> DB 적재 */
+    /** Step 1: 1건 단위 Chunk로 수집 -> 정제 -> DB 적재 (maxWords 적재 달성 즉시 Reader 중단) */
     @Bean
     public Step wordAutoCollectStep(
             JobRepository jobRepository,
             @Qualifier("studyTransactionManager") PlatformTransactionManager studyTx) {
         return new StepBuilder("wordAutoCollectStep", jobRepository)
-                .<DatamuseClient.WordSeed, CollectedWordBundle>chunk(5)
+                .<DatamuseClient.WordSeed, CollectedWordBundle>chunk(1)
                 .transactionManager(studyTx)
                 .reader(reader)
                 .processor(processor)
                 .writer(writer)
+                .listener(reader)
+                .listener(topicProgressListener)
                 .build();
     }
 

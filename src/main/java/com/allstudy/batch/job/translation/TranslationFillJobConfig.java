@@ -31,6 +31,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 public class TranslationFillJobConfig {
 
     private final TranslationWriterRepository writerRepository;
+    private final TranslationProgressListener translationProgressListener;
 
     private final SenseTranslationReader senseReader;
     private final SenseTranslationProcessor senseProcessor;
@@ -50,6 +51,7 @@ public class TranslationFillJobConfig {
             Step sentenceTranslationStep) {
         return new JobBuilder("translationFillJob", jobRepository)
                 .listener(commonJobExecutionListener)
+                .listener(translationProgressListener)
                 .start(translationRegistryInitStep)
                 .next(senseTranslationStep)
                 .next(sentenceTranslationStep)

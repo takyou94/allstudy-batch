@@ -16,7 +16,7 @@ import org.springframework.web.client.RestClient;
  * [Datamuse 외부 API 클라이언트]
  * - 무료 / API 키 불필요
  * - rel_trg+topics(실전 연상 어휘)와 ml(핵심 유의어·동사)을 혼합 조회
- * - 이미 수집된 단어(excludeWords)는 제외하고 신규 단어만 최대 maxWords건 반환
+ * - 이미 수집/스킵된 단어(excludeWords)는 제외하고 신규 후보 + 메타 통계(poolSize, remainingCount) 반환
  */
 @Slf4j
 @Component
@@ -36,6 +36,9 @@ public class DatamuseClient {
     /** 수집된 단어 시드와 빈도 점수 DTO */
     public record WordSeed(String word, BigDecimal frequencyScore) {}
 
+    /** 전체 풀 크기·잔여 후보 수·선별 후보 목록을 함께 담는 응답 DTO */
+    public record DatamuseFetchResult(int poolSize, int remainingCount, List<WordSeed> candidates) {}
+
     private record DatamuseItem(String word, List<String> tags) {}
 
     /** 기존 호출 호환용 오버로드 */
@@ -43,8 +46,16 @@ public class DatamuseClient {
         return fetchByTopic(topic, maxWords, Set.of());
     }
 
-    /** 주제 키워드로 기수집 단어(excludeWords)를 제외한 신규 영단어 최대 maxWords건 조회 */
+    /** 기존 호출 호환용 오버로드 */
     public List<WordSeed> fetchByTopic(String topic, int maxWords, Set<String> excludeWords) {
+        return fetchByTopicWithMeta(topic, maxWords, excludeWords).candidates();
+    }
+
+    /**
+     * 주제 키워드로 기수집/스킵 단어(excludeWords)를 제외한 신규 후보 최대 maxCandidates건과
+     * 전체 후보 풀 크기(poolSize)·제외 후 잔여 후보 수(remainingCount)를 함께 조회
+     */
+    public DatamuseFetchResult fetchByTopicWithMeta(String topic, int maxCandidates, Set<String> excludeWords) {
         Set<String> excluded = new LinkedHashSet<>();
         if (excludeWords != null) {
             for (String w : excludeWords) {
@@ -54,28 +65,37 @@ public class DatamuseClient {
             }
         }
 
-        // 이미 적재된 단어 수만큼 여유 있게 후보를 조회 (최소 100, 최대 1000)
-        int fetchMax = Math.min(Math.max(maxWords * 4 + excluded.size(), 100), MAX_FETCH_LIMIT);
-
-        // 1) 주제 한정 연상 어휘 (예: travel -> passport, visa, tourism, luggage 등)
+        // 1) 전체 풀 및 잔여 후보 수를 정확히 산출하기 위해 상한(1000) 기준으로 조회
         List<WordSeed> triggered = normalizeAndPrioritize(
-                fetchRaw("rel_trg", topic, topic, fetchMax));
-
-        // 2) 핵심 유의어·관련 동사 (예: travel -> journey, trip, tour, move 등)
+                fetchRaw("rel_trg", topic, topic, MAX_FETCH_LIMIT));
         List<WordSeed> similar = normalizeAndPrioritize(
-                fetchRaw("ml", topic, null, fetchMax));
+                fetchRaw("ml", topic, null, MAX_FETCH_LIMIT));
 
         if (triggered.isEmpty() && similar.isEmpty()) {
-            log.warn("[Datamuse] 응답이 비어 있습니다 - topic={}, max={}", topic, fetchMax);
-            return List.of();
+            log.warn("[Datamuse] 응답이 비어 있습니다 - topic={}, max={}", topic, MAX_FETCH_LIMIT);
+            return new DatamuseFetchResult(0, 0, List.of());
         }
 
-        // 3) 기존 적재 단어를 건너뛰며 연상 어휘(2) : 유의어(1) 비율로 신규 단어만 병합
-        List<WordSeed> merged = mergeBalanced(triggered, similar, maxWords, excluded);
+        // 2) 전체 고유 후보 풀 및 제외 후 실제 잔여 후보 수 집계
+        Set<String> uniquePool = new LinkedHashSet<>();
+        triggered.forEach(s -> uniquePool.add(s.word().toLowerCase(Locale.ROOT)));
+        similar.forEach(s -> uniquePool.add(s.word().toLowerCase(Locale.ROOT)));
 
-        log.info("[Datamuse] topic={} | 후보(연상 {}건 + 유의 {}건), 기수집 제외 풀={}건 -> 신규 {}건 (요청 maxWords={})",
-                topic, triggered.size(), similar.size(), excluded.size(), merged.size(), maxWords);
-        return merged;
+        int poolSize = uniquePool.size();
+        int remainingCount = 0;
+        for (String w : uniquePool) {
+            if (!excluded.contains(w)) {
+                remainingCount++;
+            }
+        }
+
+        // 3) 기존/스킵 단어를 건너뛰며 연상 어휘(2) : 유의어(1) 비율로 버퍼(maxCandidates)만큼 선별
+        List<WordSeed> merged = mergeBalanced(triggered, similar, maxCandidates, excluded);
+
+        log.info("[Datamuse] topic={} | 풀={}건(연상 {} + 유의 {}), 제외={}건, 잔여={}건 -> 버퍼 선별={}건 (상한={})",
+                topic, poolSize, triggered.size(), similar.size(),
+                excluded.size(), remainingCount, merged.size(), maxCandidates);
+        return new DatamuseFetchResult(poolSize, remainingCount, merged);
     }
 
     private DatamuseItem[] fetchRaw(String primaryParam, String query, String topicFilter, int fetchMax) {
@@ -124,7 +144,7 @@ public class DatamuseClient {
         return ordered;
     }
 
-    /** 기수집 단어를 제외하고 연상 어휘 2개 : 유의어 1개 비율로 최대 maxWords건 병합 */
+    /** 기수집·스킵 단어를 제외하고 연상 어휘 2개 : 유의어 1개 비율로 최대 maxWords건 병합 */
     private List<WordSeed> mergeBalanced(
             List<WordSeed> primary,
             List<WordSeed> secondary,
@@ -132,7 +152,6 @@ public class DatamuseClient {
             Set<String> excluded) {
 
         List<WordSeed> result = new ArrayList<>(maxWords);
-        // 기수집 단어를 미리 seen에 넣어두어 자연스럽게 스킵
         Set<String> seen = new LinkedHashSet<>(excluded);
 
         int i = 0;

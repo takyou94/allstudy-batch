@@ -9,18 +9,23 @@ import org.springframework.stereotype.Repository;
 
 /**
  * [Job 1 Reader 전담 Repository]
- * - 현재 주제에 이미 저장된 원형 표제어 + 활용형(lexeme_forms) 조회
+ * - all_study DB: 현재 주제에 이미 저장된 원형 표제어 + 활용형(lexeme_forms) 조회
+ * - all_batch DB: 영구(GLOBAL) 및 현재 주제(TOPIC) 스킵 이력 조회
  */
 @Repository
 public class WordReaderRepository {
 
     private final JdbcClient studyJdbc;
+    private final JdbcClient batchJdbc;
 
-    public WordReaderRepository(@Qualifier("studyJdbcClient") JdbcClient studyJdbc) {
+    public WordReaderRepository(
+            @Qualifier("studyJdbcClient") JdbcClient studyJdbc,
+            @Qualifier("batchJdbcClient") JdbcClient batchJdbc) {
         this.studyJdbc = studyJdbc;
+        this.batchJdbc = batchJdbc;
     }
 
-    /** 현재 주제에 이미 ACTIVE로 저장된 원형 + 활용형 목록 조회 */
+    /** [all_study] 현재 주제에 이미 ACTIVE로 저장된 원형 + 활용형 목록 조회 */
     public Set<String> findExistingWordsAndFormsByTopic(String topicCode) {
         List<String> words = studyJdbc.sql("""
                 SELECT l.normalized_headword AS word
@@ -51,5 +56,24 @@ public class WordReaderRepository {
                 .list();
 
         return new HashSet<>(words);
+    }
+
+    /** [all_batch] 전 주제 공통(GLOBAL) + 현재 주제 한정(TOPIC) 스킵 단어 목록 조회 */
+    public Set<String> findSkippedWordsForTopic(String topicCode) {
+        List<String> skipped = batchJdbc.sql("""
+                SELECT DISTINCT word
+                FROM etl_word_skip_history
+                WHERE source_code = 'FREE_DICT'
+                  AND lang_code = 'en'
+                  AND (
+                      (scope_type = 'GLOBAL' AND topic_code = '*')
+                      OR (scope_type = 'TOPIC' AND topic_code = :topicCode)
+                  )
+                """)
+                .param("topicCode", topicCode)
+                .query(String.class)
+                .list();
+
+        return new HashSet<>(skipped);
     }
 }
