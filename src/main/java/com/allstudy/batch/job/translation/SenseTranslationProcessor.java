@@ -24,7 +24,7 @@ import org.springframework.stereotype.Component;
 
 /**
  * [translationFillJob Step 1 Processor: 의미 + 대표 예문 묶음 번역 및 품질 검증]
- * - 최대 5건씩 Gemini API 호출 -> 핵심 뜻·뉘앙스 팁·대표 예문 번역 품질 게이트 통과분만 Writer로 전달
+ * - 최대 5건씩 Gemini API 호출 -> 품질 게이트 통과분만 Writer로 전달
  */
 @Slf4j
 @Component
@@ -37,25 +37,23 @@ public class SenseTranslationProcessor
     private final String targetLang;
     private JobExecution jobExecution;
 
-    /** 외부 API 클라이언트·품질 검증기 주입 및 대상 언어 코드 초기화 */
     public SenseTranslationProcessor(
             GeminiTranslationClient geminiClient,
             TranslationQualityValidator validator,
-            @Value("#{jobParameters['targetLang'] ?: 'ko'}") String targetLang) {
+            @Value("#{jobParameters['targetLang']}") String targetLang) {
+        if (targetLang == null || targetLang.isBlank()) {
+            throw new IllegalArgumentException("[입력 필요] targetLang 파라미터는 필수입니다.");
+        }
         this.geminiClient = geminiClient;
         this.validator = validator;
-        this.targetLang = (targetLang == null || targetLang.isBlank())
-                ? "ko"
-                : targetLang.trim().toLowerCase(Locale.ROOT);
+        this.targetLang = targetLang.trim().toLowerCase(Locale.ROOT);
     }
 
-    /** Step 시작 시 429 한도 상태 공유를 위한 JobExecution 보관 */
     @Override
     public void beforeStep(StepExecution stepExecution) {
         this.jobExecution = stepExecution.getJobExecution();
     }
 
-    /** 의미 묶음을 Gemini API로 번역하고 품질 검증을 통과한 항목만 반환 (429 도달 시 안전 조기 종료) */
     @Override
     public List<SenseTranslationResult> process(List<SenseTarget> batch) throws Exception {
         if (batch == null || batch.isEmpty()) return null;
@@ -107,7 +105,6 @@ public class SenseTranslationProcessor
         return passed.isEmpty() ? null : passed;
     }
 
-    /** 대표 예문 원문이 존재할 때 번역 결과의 품질을 검증해 통과 시 반환 */
     private String resolveValidExample(SenseTarget target, String rawExampleTranslation) {
         if (target.primarySentenceId() == null
                 || target.primaryExample() == null

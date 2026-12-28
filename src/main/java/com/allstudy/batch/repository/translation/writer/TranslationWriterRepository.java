@@ -1,6 +1,7 @@
 package com.allstudy.batch.repository.translation.writer;
 
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
@@ -14,13 +15,15 @@ public class TranslationWriterRepository {
 
     private final JdbcClient studyJdbc;
     private final JdbcClient batchJdbc;
+    private final String geminiUrl;
 
-    /** all_study / all_batch 전용 JdbcClient 주입 */
     public TranslationWriterRepository(
             @Qualifier("studyJdbcClient") JdbcClient studyJdbc,
-            @Qualifier("batchJdbcClient") JdbcClient batchJdbc) {
+            @Qualifier("batchJdbcClient") JdbcClient batchJdbc,
+            @Value("${app.external-api.gemini-url}") String geminiUrl) {
         this.studyJdbc = studyJdbc;
         this.batchJdbc = batchJdbc;
+        this.geminiUrl = geminiUrl;
     }
 
     /** [all_batch] etl_source_registry에 GEMINI_API 출처 정보 자동 등록 */
@@ -29,10 +32,12 @@ public class TranslationWriterRepository {
                 INSERT INTO etl_source_registry (
                     source_code, source_name, base_url, license_policy, is_enabled
                 ) VALUES (
-                    'GEMINI_API', 'Google Gemini API', 'https://generativelanguage.googleapis.com', 'GOOGLE_AI_TERMS', TRUE
+                    'GEMINI_API', 'Google Gemini API', :geminiUrl, 'GOOGLE_AI_TERMS', TRUE
                 )
                 ON CONFLICT (source_code) DO NOTHING
-                """).update();
+                """)
+                .param("geminiUrl", geminiUrl)
+                .update();
     }
 
     /** [all_study] 단어 의미 번역(gloss_text, usage_note) UPSERT — 수동 검수본(is_verified=TRUE) 덮어쓰기 차단 */

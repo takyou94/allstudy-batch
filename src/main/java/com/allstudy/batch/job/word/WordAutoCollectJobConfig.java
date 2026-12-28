@@ -3,6 +3,7 @@ package com.allstudy.batch.job.word;
 import com.allstudy.batch.client.DatamuseClient;
 import com.allstudy.batch.common.CommonJobExecutionListener;
 import com.allstudy.batch.common.HashNormalizer;
+import com.allstudy.batch.repository.word.reference.WordReferenceRepository;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -15,29 +16,19 @@ import org.springframework.batch.infrastructure.repeat.RepeatStatus;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.PlatformTransactionManager;
 
 /**
  * [Job 1 구성: wordAutoCollectJob]
- * - Step 0 (wordReferenceInitStep): Workflow/REST에서 넘긴 topic(및 선택 topicNameKo)을 기준으로
- *   DB(topic_i18n) 조회 -> 기본값 폴백 순서로 기준 데이터를 자동 초기화
- * - Step 1 (wordAutoCollectStep)  : Datamuse -> Free Dictionary -> Multi-DB 적재
+ * - Step 0 (wordReferenceInitStep): 필수 파라미터 검증 및 DB 기준 데이터 준비
+ * - Step 1 (wordAutoCollectStep)  : Datamuse -> Free Dictionary -> DB 적재
  */
 @Slf4j
 @Configuration
 @RequiredArgsConstructor
 public class WordAutoCollectJobConfig {
 
-    /** DB(topic_i18n)와 파라미터에 한글명이 없을 때만 사용하는 초기 기본 매핑 */
-    private static final Map<String, String> DEFAULT_TOPIC_KO = Map.of(
-            "travel", "여행·공항",
-            "cafe", "카페·음료",
-            "food", "음식·식당",
-            "daily", "일상 생활",
-            "business", "비즈니스"
-    );
-
+    private final WordReferenceRepository referenceRepository;
     private final WordAutoCollectReader reader;
     private final WordAutoCollectProcessor processor;
     private final WordAutoCollectWriter writer;
@@ -55,85 +46,29 @@ public class WordAutoCollectJobConfig {
                 .build();
     }
 
-    /** Step 0: 입력된 topic 기준 레지스트리·언어·주제(topics/topic_i18n) 자동 보장 */
+    /** Step 0: 입력 파라미터 검증 후 기준 데이터(API 레지스트리, 언어, 주제) 준비 */
     @Bean
     public Step wordReferenceInitStep(
             JobRepository jobRepository,
-            @Qualifier("studyTransactionManager") PlatformTransactionManager studyTx,
-            @Qualifier("studyJdbcClient") JdbcClient studyJdbc,
-            @Qualifier("batchJdbcClient") JdbcClient batchJdbc) {
+            @Qualifier("studyTransactionManager") PlatformTransactionManager studyTx) {
         return new StepBuilder("wordReferenceInitStep", jobRepository)
                 .tasklet((contribution, chunkContext) -> {
                     Map<String, Object> params = chunkContext.getStepContext().getJobParameters();
 
-                    // 1) topic 파라미터 확인 (미입력 또는 공백 시 기본값 'travel')
-                    String rawTopic = params.get("topic") != null ? params.get("topic").toString().trim() : "";
-                    String topicCode = HashNormalizer.normalizeWord(rawTopic.isBlank() ? "travel" : rawTopic);
+                    // 1) 필수 파라미터(topic, maxWords) 검증
+                    String topicCode = requireTopicCode(params);
+                    requirePositiveMaxWords(params);
 
-                    // 2) 선택 파라미터 topicNameKo 확인
-                    String inputTopicKo = params.get("topicNameKo") != null
-                            ? params.get("topicNameKo").toString().trim() : "";
+                    // 2) 기준 마스터 데이터 보장
+                    referenceRepository.ensureSourceRegistry();
+                    referenceRepository.ensureBaseLanguages();
 
-                    // 3) 외부 API 레지스트리 및 언어 마스터 보장
-                    batchJdbc.sql("""
-                            INSERT INTO etl_source_registry (source_code, source_name, base_url, license_policy, is_enabled)
-                            VALUES
-                              ('DATAMUSE',  'Datamuse Word API',   'https://api.datamuse.com',             'PUBLIC_API',   TRUE),
-                              ('FREE_DICT', 'Free Dictionary API', 'https://api.dictionaryapi.dev/api/v2', 'CC-BY-SA-3.0', TRUE)
-                            ON CONFLICT (source_code) DO NOTHING
-                            """).update();
-
-                    studyJdbc.sql("""
-                            INSERT INTO languages (lang_code, bcp47_default, name_native, name_en, script_code)
-                            VALUES
-                              ('en', 'en-US', 'English', 'English', 'Latn'),
-                              ('ko', 'ko-KR', '한국어',  'Korean',  'Hang')
-                            ON CONFLICT (lang_code) DO NOTHING
-                            """).update();
-
-                    // 4) DB(topic_i18n)에 기존 한글명이 있는지 조회
-                    String existingDbKo = studyJdbc.sql("""
-                            SELECT ti.name
-                            FROM topics t
-                            JOIN topic_i18n ti ON ti.topic_id = t.topic_id
-                            WHERE t.topic_code = :code
-                              AND ti.ui_lang_code = 'ko'
-                            """)
-                            .param("code", topicCode)
-                            .query(String.class)
-                            .optional()
-                            .orElse(null);
-
-                    // 한글명 우선순위: 직접 입력값 > DB 기존값 > 기본 매핑 > 영문 코드
-                    String topicNameKo;
-                    if (!inputTopicKo.isBlank()) {
-                        topicNameKo = inputTopicKo;
-                    } else if (existingDbKo != null && !existingDbKo.isBlank()) {
-                        topicNameKo = existingDbKo;
-                    } else {
-                        topicNameKo = DEFAULT_TOPIC_KO.getOrDefault(topicCode, topicCode);
-                    }
+                    // 3) 주제 한글명 결정 (입력값 > DB 기존값 / 둘 다 없으면 즉시 실패)
+                    String topicNameKo = resolveTopicNameKo(topicCode, getTrimmedParam(params, "topicNameKo"));
                     String topicNameEn = Character.toUpperCase(topicCode.charAt(0)) + topicCode.substring(1);
 
-                    // 5) topics / topic_i18n UPSERT (직접 입력한 한글명이 있으면 최신값으로 갱신)
-                    Long topicId = studyJdbc.sql("""
-                            INSERT INTO topics (topic_code, depth, display_order, record_status, created_by, updated_by)
-                            VALUES (:code, 1, 10, 'ACTIVE', 'wordAutoCollectJob', 'wordAutoCollectJob')
-                            ON CONFLICT (topic_code) DO UPDATE SET updated_at = NOW()
-                            RETURNING topic_id
-                            """).param("code", topicCode).query(Long.class).single();
-
-                    studyJdbc.sql("""
-                            INSERT INTO topic_i18n (topic_id, ui_lang_code, name)
-                            VALUES (:topicId, 'ko', :ko), (:topicId, 'en', :en)
-                            ON CONFLICT (topic_id, ui_lang_code) DO UPDATE SET
-                                name       = EXCLUDED.name,
-                                updated_at = NOW()
-                            """)
-                            .param("topicId", topicId)
-                            .param("ko", topicNameKo)
-                            .param("en", topicNameEn)
-                            .update();
+                    // 4) 주제 저장/갱신
+                    referenceRepository.upsertTopic(topicCode, topicNameKo, topicNameEn);
 
                     log.info("[ReferenceInit] 주제 준비 완료 - topicCode={}, ko='{}', en='{}'",
                             topicCode, topicNameKo, topicNameEn);
@@ -142,7 +77,7 @@ public class WordAutoCollectJobConfig {
                 .build();
     }
 
-    /** Step 1: 5건 단위 Chunk로 외부 API 수집 -> 정제 -> DB 적재 수행 */
+    /** Step 1: 5건 단위 Chunk로 단어 수집 -> 정제 -> DB 적재 */
     @Bean
     public Step wordAutoCollectStep(
             JobRepository jobRepository,
@@ -154,5 +89,46 @@ public class WordAutoCollectJobConfig {
                 .processor(processor)
                 .writer(writer)
                 .build();
+    }
+
+    private String resolveTopicNameKo(String topicCode, String inputTopicKo) {
+        if (!inputTopicKo.isBlank()) {
+            return inputTopicKo;
+        }
+        return referenceRepository.findTopicNameKo(topicCode)
+                .filter(name -> !name.isBlank())
+                .orElseThrow(() -> new IllegalArgumentException(
+                        "[입력 필요] DB에 없는 신규 주제('" + topicCode + "')는 topicNameKo(한글명)를 함께 입력해야 합니다."));
+    }
+
+    private String requireTopicCode(Map<String, Object> params) {
+        String rawTopic = getTrimmedParam(params, "topic");
+        if (rawTopic.isBlank()) {
+            throw new IllegalArgumentException("[입력 필요] topic 파라미터는 필수입니다.");
+        }
+        String normalized = HashNormalizer.normalizeWord(rawTopic);
+        if (normalized == null || normalized.isBlank()) {
+            throw new IllegalArgumentException("[입력 오류] 유효한 topic 값을 입력해 주세요. 입력값=" + rawTopic);
+        }
+        return normalized;
+    }
+
+    private void requirePositiveMaxWords(Map<String, Object> params) {
+        String raw = getTrimmedParam(params, "maxWords");
+        if (raw.isBlank()) {
+            throw new IllegalArgumentException("[입력 필요] maxWords 파라미터는 필수입니다.");
+        }
+        try {
+            if (Integer.parseInt(raw) <= 0) {
+                throw new IllegalArgumentException("[입력 오류] maxWords는 1 이상이어야 합니다. 입력값=" + raw);
+            }
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("[입력 오류] maxWords는 숫자여야 합니다. 입력값=" + raw);
+        }
+    }
+
+    private String getTrimmedParam(Map<String, Object> params, String key) {
+        Object value = params.get(key);
+        return value != null ? value.toString().trim() : "";
     }
 }

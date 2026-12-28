@@ -37,25 +37,23 @@ public class SentenceTranslationProcessor
     private final String targetLang;
     private JobExecution jobExecution;
 
-    /** 외부 API 클라이언트·품질 검증기 주입 및 대상 언어 코드 초기화 */
     public SentenceTranslationProcessor(
             GeminiTranslationClient geminiClient,
             TranslationQualityValidator validator,
-            @Value("#{jobParameters['targetLang'] ?: 'ko'}") String targetLang) {
+            @Value("#{jobParameters['targetLang']}") String targetLang) {
+        if (targetLang == null || targetLang.isBlank()) {
+            throw new IllegalArgumentException("[입력 필요] targetLang 파라미터는 필수입니다.");
+        }
         this.geminiClient = geminiClient;
         this.validator = validator;
-        this.targetLang = (targetLang == null || targetLang.isBlank())
-                ? "ko"
-                : targetLang.trim().toLowerCase(Locale.ROOT);
+        this.targetLang = targetLang.trim().toLowerCase(Locale.ROOT);
     }
 
-    /** Step 시작 시 429 한도 상태 공유를 위한 JobExecution 보관 */
     @Override
     public void beforeStep(StepExecution stepExecution) {
         this.jobExecution = stepExecution.getJobExecution();
     }
 
-    /** 잔여 예문 묶음을 Gemini API로 번역하고 품질 검증을 통과한 항목만 반환 (429 도달 시 안전 조기 종료) */
     @Override
     public List<SentenceTranslationResult> process(List<SentenceTarget> batch) throws Exception {
         if (batch == null || batch.isEmpty()) return null;

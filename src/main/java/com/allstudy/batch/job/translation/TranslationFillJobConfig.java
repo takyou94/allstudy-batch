@@ -7,6 +7,7 @@ import com.allstudy.batch.job.translation.TranslationModels.SentenceTarget;
 import com.allstudy.batch.job.translation.TranslationModels.SentenceTranslationResult;
 import com.allstudy.batch.repository.translation.writer.TranslationWriterRepository;
 import java.util.List;
+import java.util.Map;
 import lombok.RequiredArgsConstructor;
 import org.springframework.batch.core.job.Job;
 import org.springframework.batch.core.job.builder.JobBuilder;
@@ -21,7 +22,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 
 /**
  * [Job 구성: translationFillJob]
- * - Step 0 (translationRegistryInitStep): etl_source_registry에 GEMINI_API 자동 등록
+ * - Step 0 (translationRegistryInitStep): 필수 파라미터 검증 및 etl_source_registry에 GEMINI_API 등록
  * - Step 1 (senseTranslationStep)       : 미번역 word_senses + 대표 예문 5건 단위 묶음 번역·적재
  * - Step 2 (sentenceTranslationStep)    : Step 1 이후 잔여 미번역 sentences 5건 단위 묶음 번역·적재
  */
@@ -55,13 +56,17 @@ public class TranslationFillJobConfig {
                 .build();
     }
 
-    /** Step 0: all_batch.etl_source_registry에 GEMINI_API 출처 자동 보장 */
+    /** Step 0: 필수 파라미터(targetLang, maxItems) 검증 후 GEMINI_API 출처 보장 */
     @Bean
     public Step translationRegistryInitStep(
             JobRepository jobRepository,
             @Qualifier("batchTransactionManager") PlatformTransactionManager batchTx) {
         return new StepBuilder("translationRegistryInitStep", jobRepository)
                 .tasklet((contribution, chunkContext) -> {
+                    Map<String, Object> params = chunkContext.getStepContext().getJobParameters();
+                    requireNonBlankParam(params, "targetLang");
+                    requirePositiveIntParam(params, "maxItems");
+
                     writerRepository.upsertGeminiSourceRegistry();
                     return RepeatStatus.FINISHED;
                 }, batchTx)
@@ -98,5 +103,26 @@ public class TranslationFillJobConfig {
                 .listener(sentenceReader)
                 .listener(sentenceProcessor)
                 .build();
+    }
+
+    private void requireNonBlankParam(Map<String, Object> params, String key) {
+        Object value = params.get(key);
+        if (value == null || value.toString().isBlank()) {
+            throw new IllegalArgumentException("[입력 필요] " + key + " 파라미터는 필수입니다.");
+        }
+    }
+
+    private void requirePositiveIntParam(Map<String, Object> params, String key) {
+        Object value = params.get(key);
+        if (value == null || value.toString().isBlank()) {
+            throw new IllegalArgumentException("[입력 필요] " + key + " 파라미터는 필수입니다.");
+        }
+        try {
+            if (Integer.parseInt(value.toString().trim()) <= 0) {
+                throw new IllegalArgumentException("[입력 오류] " + key + "는 1 이상이어야 합니다. 입력값=" + value);
+            }
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("[입력 오류] " + key + "는 숫자여야 합니다. 입력값=" + value);
+        }
     }
 }

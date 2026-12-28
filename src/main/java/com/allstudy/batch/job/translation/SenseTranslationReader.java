@@ -36,29 +36,24 @@ public class SenseTranslationReader implements ItemReader<List<SenseTarget>>, St
     private JobExecution jobExecution;
     private Iterator<List<SenseTarget>> batchIterator;
 
-    /** 의존성 주입 및 실행 파라미터(targetLang, maxItems, topic, retranslateSource) 초기화 */
     public SenseTranslationReader(
             TranslationReaderRepository readerRepository,
-            @Value("#{jobParameters['targetLang'] ?: 'ko'}") String targetLang,
-            @Value("#{jobParameters['maxItems'] ?: 30}") int maxItems,
-            @Value("#{jobParameters['topic'] ?: ''}") String topic,
-            @Value("#{jobParameters['retranslateSource'] ?: ''}") String retranslateSource) {
+            @Value("#{jobParameters['targetLang']}") String targetLang,
+            @Value("#{jobParameters['maxItems']}") Object rawMaxItems,
+            @Value("#{jobParameters['topic']}") String topic,
+            @Value("#{jobParameters['retranslateSource']}") String retranslateSource) {
         this.readerRepository = readerRepository;
-        this.targetLang = (targetLang == null || targetLang.isBlank())
-                ? "ko"
-                : targetLang.trim().toLowerCase(Locale.ROOT);
-        this.maxItems = Math.max(maxItems, 1);
+        this.targetLang = requireTargetLang(targetLang);
+        this.maxItems = parsePositiveInt(rawMaxItems, "maxItems");
         this.topicCode = (topic == null || topic.isBlank()) ? "" : HashNormalizer.normalizeWord(topic);
         this.retranslateSource = (retranslateSource == null) ? "" : retranslateSource.trim();
     }
 
-    /** Step 시작 시 429 한도 상태 공유를 위한 JobExecution 보관 */
     @Override
     public void beforeStep(StepExecution stepExecution) {
         this.jobExecution = stepExecution.getJobExecution();
     }
 
-    /** 429 한도 미도달 시 최초 1회 전체 대상을 조회한 뒤 5건 묶음 단위로 반환 */
     @Override
     public List<SenseTarget> read() {
         if (isQuotaExhausted()) {
@@ -76,18 +71,38 @@ public class SenseTranslationReader implements ItemReader<List<SenseTarget>>, St
         return batchIterator.hasNext() ? batchIterator.next() : null;
     }
 
-    /** 이전 Chunk/Step에서 Gemini 429 한도 초과 신호가 기록되었는지 확인 */
     private boolean isQuotaExhausted() {
         return jobExecution != null
                 && Boolean.TRUE.equals(jobExecution.getExecutionContext().get(TranslationModels.QUOTA_EXHAUSTED_KEY));
     }
 
-    /** 전체 조회 목록을 API 묶음 크기(BATCH_SIZE) 단위로 분할 */
     private <T> List<List<T>> partition(List<T> source, int size) {
         List<List<T>> batches = new ArrayList<>();
         for (int i = 0; i < source.size(); i += size) {
             batches.add(source.subList(i, Math.min(i + size, source.size())));
         }
         return batches;
+    }
+
+    private String requireTargetLang(String value) {
+        if (value == null || value.isBlank()) {
+            throw new IllegalArgumentException("[입력 필요] targetLang 파라미터는 필수입니다.");
+        }
+        return value.trim().toLowerCase(Locale.ROOT);
+    }
+
+    private int parsePositiveInt(Object rawValue, String paramName) {
+        if (rawValue == null || rawValue.toString().isBlank()) {
+            throw new IllegalArgumentException("[입력 필요] " + paramName + " 파라미터는 필수입니다.");
+        }
+        try {
+            int value = Integer.parseInt(rawValue.toString().trim());
+            if (value <= 0) {
+                throw new IllegalArgumentException("[입력 오류] " + paramName + "는 1 이상이어야 합니다. 입력값=" + rawValue);
+            }
+            return value;
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("[입력 오류] " + paramName + "는 숫자여야 합니다. 입력값=" + rawValue);
+        }
     }
 }
