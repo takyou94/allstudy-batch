@@ -6,13 +6,14 @@ import com.allstudy.batch.common.HashNormalizer;
 import com.allstudy.batch.repository.word.progress.WordProgressRepository;
 import com.allstudy.batch.repository.word.progress.WordProgressRepository.TopicProgress;
 import com.allstudy.batch.repository.word.reference.WordReferenceRepository;
-import java.util.Map;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.batch.core.ExitStatus;
 import org.springframework.batch.core.job.Job;
 import org.springframework.batch.core.job.builder.JobBuilder;
+import org.springframework.batch.core.job.parameters.JobParameter;
+import org.springframework.batch.core.job.parameters.JobParameters;
 import org.springframework.batch.core.repository.JobRepository;
 import org.springframework.batch.core.step.Step;
 import org.springframework.batch.core.step.builder.StepBuilder;
@@ -67,7 +68,7 @@ public class WordAutoCollectJobConfig {
             @Qualifier("studyTransactionManager") PlatformTransactionManager studyTx) {
         return new StepBuilder("wordReferenceInitStep", jobRepository)
                 .tasklet((contribution, chunkContext) -> {
-                    Map<String, Object> params = chunkContext.getStepContext().getJobParameters();
+                    JobParameters params = contribution.getStepExecution().getJobParameters();
 
                     // 1) 필수 파라미터(topic, maxWords) 검증
                     String topicCode = requireTopicCode(params);
@@ -132,7 +133,7 @@ public class WordAutoCollectJobConfig {
                         "[입력 필요] DB에 없는 신규 주제('" + topicCode + "')는 topicNameKo(한글명)를 함께 입력해야 합니다."));
     }
 
-    private String requireTopicCode(Map<String, Object> params) {
+    private String requireTopicCode(JobParameters params) {
         String rawTopic = getTrimmedParam(params, "topic");
         if (rawTopic.isBlank()) {
             throw new IllegalArgumentException("[입력 필요] topic 파라미터는 필수입니다.");
@@ -144,7 +145,7 @@ public class WordAutoCollectJobConfig {
         return normalized;
     }
 
-    private void requirePositiveMaxWords(Map<String, Object> params) {
+    private void requirePositiveMaxWords(JobParameters params) {
         String raw = getTrimmedParam(params, "maxWords");
         if (raw.isBlank()) {
             throw new IllegalArgumentException("[입력 필요] maxWords 파라미터는 필수입니다.");
@@ -158,8 +159,11 @@ public class WordAutoCollectJobConfig {
         }
     }
 
-    private String getTrimmedParam(Map<String, Object> params, String key) {
-        Object value = params.get(key);
-        return value != null ? value.toString().trim() : "";
+    private String getTrimmedParam(JobParameters params, String key) {
+        JobParameter<?> parameter = params.getParameter(key);
+        if (parameter == null || parameter.value() == null) {
+            return "";
+        }
+        return parameter.value().toString().trim();
     }
 }

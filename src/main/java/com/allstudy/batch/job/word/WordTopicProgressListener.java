@@ -8,6 +8,8 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.batch.core.BatchStatus;
 import org.springframework.batch.core.ExitStatus;
+import org.springframework.batch.core.job.parameters.JobParameter;
+import org.springframework.batch.core.job.parameters.JobParameters;
 import org.springframework.batch.core.listener.StepExecutionListener;
 import org.springframework.batch.core.step.StepExecution;
 import org.springframework.batch.infrastructure.item.ExecutionContext;
@@ -40,17 +42,19 @@ public class WordTopicProgressListener implements StepExecutionListener {
                 return stepExecution.getExitStatus();
             }
 
-            String rawTopic = stepExecution.getJobParameters().getString("topic");
-            if (rawTopic == null || rawTopic.isBlank()) {
+            JobParameters params = stepExecution.getJobExecution().getJobParameters();
+
+            String rawTopic = getTrimmedParam(params, "topic");
+            if (rawTopic.isBlank()) {
                 log.warn("[TopicProgress] topic 파라미터가 없어 현황판 갱신을 건너뜁니다.");
                 return stepExecution.getExitStatus();
             }
             String topicCode = HashNormalizer.normalizeWord(rawTopic);
 
-            String rawTargetLang = stepExecution.getJobParameters().getString("targetLang");
-            String targetLang = (rawTargetLang == null || rawTargetLang.isBlank())
+            String rawTargetLang = getTrimmedParam(params, "targetLang");
+            String targetLang = rawTargetLang.isBlank()
                     ? WordCollectContextKeys.DEFAULT_TARGET_LANG
-                    : rawTargetLang.trim().toLowerCase(Locale.ROOT);
+                    : rawTargetLang.toLowerCase(Locale.ROOT);
 
             int poolSize = ctx.getInt(WordCollectContextKeys.DATAMUSE_POOL_SIZE);
             int initialRemaining = ctx.getInt(WordCollectContextKeys.INITIAL_REMAINING_COUNT);
@@ -70,16 +74,56 @@ public class WordTopicProgressListener implements StepExecutionListener {
                     targetLang
             );
 
-            log.info("[TopicProgress] 수집 현황판 갱신 완료 - topic={}, collectStatus={}, collected={}/{}, remaining={}, translateStatus={}",
+            String targetRaw = updated.targetWordCount() != null
+                    ? String.valueOf(updated.targetWordCount())
+                    : "UNLIMITED";
+            String targetKo = updated.targetWordCount() != null
+                    ? "목표 " + updated.targetWordCount() + "건"
+                    : "목표 무제한";
+
+            log.info("[TopicProgress] 수집 현황판 갱신 완료 - topic={}, collectStatus={}({}), collected={}/{}(누적 {}건/{}), remaining={}(잔여 후보 {}건), translateStatus={}({})",
                     updated.topicCode(),
                     updated.collectStatus(),
+                    toCollectStatusKo(updated.collectStatus()),
                     updated.collectedWordCount(),
-                    updated.targetWordCount() != null ? updated.targetWordCount() : "UNLIMITED",
+                    targetRaw,
+                    updated.collectedWordCount(),
+                    targetKo,
                     updated.remainingCandidateCount(),
-                    updated.translateStatus());
+                    updated.remainingCandidateCount(),
+                    updated.translateStatus(),
+                    toTranslateStatusKo(updated.translateStatus()));
         } catch (Exception e) {
             log.error("[TopicProgress] 현황판 갱신 중 오류 발생 (원본 Step 상태 유지)", e);
         }
         return stepExecution.getExitStatus();
+    }
+
+    private String getTrimmedParam(JobParameters params, String key) {
+        JobParameter<?> parameter = params.getParameter(key);
+        if (parameter == null || parameter.value() == null) {
+            return "";
+        }
+        return parameter.value().toString().trim();
+    }
+
+    private String toCollectStatusKo(String status) {
+        if (status == null) return "알 수 없음";
+        return switch (status) {
+            case "IN_PROGRESS" -> "수집 진행 중";
+            case "TARGET_REACHED" -> "목표 수량 달성";
+            case "EXHAUSTED" -> "후보 소진 완료";
+            case "PAUSED" -> "일시 중지";
+            default -> status;
+        };
+    }
+
+    private String toTranslateStatusKo(String status) {
+        if (status == null) return "알 수 없음";
+        return switch (status) {
+            case "PENDING" -> "번역 대기";
+            case "COMPLETED" -> "번역 완료";
+            default -> status;
+        };
     }
 }
